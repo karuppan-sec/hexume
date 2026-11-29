@@ -1,4 +1,4 @@
-DFIR Processor 0.1.0 for Windows (x64)
+DFIR Processor 0.2.0 for Windows (x64)
 ======================================
 
 Run dfir-processor.exe. Keep all files of this folder together.
@@ -11,19 +11,40 @@ First start
                      (AmcacheParser, SQLECmd and WxTCmd have no .NET 4 build)
      -NetVersion 10  all tools, needs the .NET 10 runtime
 2. Settings > Eric Zimmerman's tools > choose that folder.
-3. New Case > choose an E01/raw/VMDK/VHDX image or a triage folder
-   (KAPE output). Details from the DFIR Imager's .case.json are filled in
-   automatically when it sits next to the image.
+3. New Case > choose an E01/raw/VMDK/VHDX image, a DFIR Imager collection
+   (.zip from "Targeted logical" or "Windows artifacts" mode), or a triage
+   folder (KAPE output). Details from the DFIR Imager's .case.json are filled
+   in automatically when it sits next to the evidence.
 
 Evidence is only ever opened read-only. YARA scans read files into memory;
 nothing from the evidence is executed.
 
+Mount (read-only, no-execute drive)
+  One click. The first mount installs the bundled WinFsp file-system driver
+  (Windows asks for permission once on this PC). Every write, rename, delete
+  and attribute change is refused; programs and DLLs on the drive cannot be
+  started or loaded.
+
+Virtual Machine (boot the image in Hyper-V)
+  Needs Hyper-V and the free Arsenal Image Mounter command-line tools
+  (aim_cli, not included - download from Arsenal Recon, then Settings >
+  Arsenal Image Mounter). For E01 images, libewf.dll, zlib.dll and bzip2.dll
+  must sit next to aim_cli.exe.
+  The image is mounted read-only; everything the running system writes goes
+  to a write-overlay file in the case's vm\ folder, which is kept. The VM has
+  no network adapter and no checkpoints and is removed again on shut down.
+  Windows asks for administrator permission at launch and at shut down; the
+  first launch also installs the Arsenal Image Mounter driver. Signing in
+  needs a password of an account on the imaged system.
+
 Check an installation (writes a JSON report):
     dfir-processor.exe --self-test report.json [--evidence image.E01]
 
-Known limits in 0.1.0
+Known limits in 0.2.0
 - Not yet validated end to end on a real Windows E01 (tested on triage
-  folders with genuine LNK files, YARA test rules, and dissect itself).
-- Read-only / no-execute mounting of images is not implemented yet.
+  folders and collections with genuine LNK files, YARA test rules, and
+  dissect itself). The VM launch was tested with a small E01 without an
+  operating system (VM created and started, isolated; no OS to boot).
 
-Third-party licenses: see THIRD-PARTY-NOTICES.txt (includes AGPL-3.0 notice).
+Third-party licenses: see THIRD-PARTY-NOTICES.txt (includes AGPL-3.0 and
+WinFsp notices).

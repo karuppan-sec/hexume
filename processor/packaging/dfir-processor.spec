@@ -15,6 +15,9 @@ hidden += ["dissect.target.plugins._pluginlist"]
 
 datas = collect_data_files("dissect.target")
 datas += [(os.path.join(ROOT, "dfir_processor", "gui", "assets"), os.path.join("dfir_processor", "gui", "assets"))]
+# WinFsp installer: the Mount button installs it on first use (checked against a pinned SHA-256).
+datas += [(os.path.join(ROOT, "third_party", "winfsp", "winfsp-2.2.26323.msi"), "winfsp")]
+hidden += ["fuse"]
 for pkg in ("dissect.target", "dissect.ntfs", "dissect.evidence", "yara-x", "PySide6-Essentials", "flow.record"):
     datas += copy_metadata(pkg)
 

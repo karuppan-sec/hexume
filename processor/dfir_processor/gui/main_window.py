@@ -13,9 +13,11 @@ from ..core.case import Case
 from ..core.evidence import open_evidence
 from . import theme
 from .page_artifacts import ArtifactsPage
+from .page_mount import MountPage
 from .page_overview import OverviewPage
 from .page_process import ProcessPage
 from .page_settings import SettingsPage
+from .page_vm import VmPage
 from .page_welcome import NewCaseDialog, WelcomePage
 from .page_yara import YaraPage
 from .state import AppState
@@ -23,7 +25,7 @@ from .widgets import glyph_icon, label
 from .workers import Task
 
 NAV = [("overview", "Overview"), ("process", "Process"), ("artifacts", "Artifacts"), ("yara", "YARA"),
-       ("settings", "Settings")]
+       ("mount", "Mount"), ("vm", "Virtual Machine"), ("settings", "Settings")]
 
 
 class MainWindow(QMainWindow):
@@ -78,6 +80,8 @@ class MainWindow(QMainWindow):
             "process": ProcessPage(self.state),
             "artifacts": ArtifactsPage(self.state),
             "yara": YaraPage(self.state),
+            "mount": MountPage(self.state),
+            "vm": VmPage(self.state),
             "settings": SettingsPage(self.state),
         }
         self.stack.addWidget(self.welcome)

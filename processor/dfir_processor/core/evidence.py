@@ -22,10 +22,30 @@ from typing import BinaryIO, Iterator
 @dataclass
 class FileStat:
     size: int = 0
-    mtime: str = ""
+    mtime: str = ""          # ISO 8601 UTC (for display / records)
     atime: str = ""
     ctime: str = ""
     btime: str = ""
+    mtime_ts: float = 0.0    # POSIX seconds (for the mount)
+    atime_ts: float = 0.0
+    ctime_ts: float = 0.0
+    btime_ts: float = 0.0
+
+
+def _ts(value) -> float:
+    if value in (None, ""):
+        return 0.0
+    if isinstance(value, datetime):
+        return value.timestamp()
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def make_stat(size, mtime, atime, ctime, btime) -> "FileStat":
+    return FileStat(size=int(size or 0), mtime=_iso(mtime), atime=_iso(atime), ctime=_iso(ctime), btime=_iso(btime),
+                    mtime_ts=_ts(mtime), atime_ts=_ts(atime), ctime_ts=_ts(ctime), btime_ts=_ts(btime))
 
 
 @dataclass
@@ -234,8 +254,8 @@ class DirectorySource(EvidenceSource):
     def stat(self, path: str) -> FileStat:
         p = self._real(path)
         st = p.stat()
-        return FileStat(size=st.st_size, mtime=_iso(st.st_mtime), atime=_iso(st.st_atime),
-                        ctime=_iso(getattr(st, "st_ctime", 0)), btime=_iso(getattr(st, "st_birthtime", 0)))
+        return make_stat(st.st_size, st.st_mtime, st.st_atime, getattr(st, "st_ctime", 0),
+                         getattr(st, "st_birthtime", 0))
 
     def open_special(self, name: str) -> BinaryIO | None:
         # KAPE stores these as files: $MFT, $LogFile, $Extend/$J (or $UsnJrnl%3A$J)
@@ -328,9 +348,8 @@ class DissectSource(EvidenceSource):
 
     def stat(self, path: str) -> FileStat:
         st = self._tpath(path).stat()
-        return FileStat(size=int(getattr(st, "st_size", 0) or 0),
-                        mtime=_iso(getattr(st, "st_mtime", 0)), atime=_iso(getattr(st, "st_atime", 0)),
-                        ctime=_iso(getattr(st, "st_ctime", 0)), btime=_iso(getattr(st, "st_birthtime", 0)))
+        return make_stat(getattr(st, "st_size", 0), getattr(st, "st_mtime", 0), getattr(st, "st_atime", 0),
+                         getattr(st, "st_ctime", 0), getattr(st, "st_birthtime", 0))
 
     def _ntfs(self):
         fs = self._mounts.get("sysvol") or self._mounts.get(self.info.system_drive.lower())
@@ -368,10 +387,139 @@ class DissectSource(EvidenceSource):
             pass
 
 
+# =============================================================================
+class ZipSource(EvidenceSource):
+    """A DFIR Imager collection container (or any ZIP in KAPE "C/..." layout).
+
+    Read-only. Timestamps come from the Imager's manifest (NTFS created /
+    modified / accessed) when it is present, otherwise from the ZIP entry."""
+
+    MANIFEST = "DFIR-Collection-Manifest.csv"
+
+    def __init__(self, path: Path):
+        import csv
+        import io
+        import threading
+        import zipfile
+
+        self.path = Path(path)
+        self._zip = zipfile.ZipFile(self.path)
+        self._lock = threading.RLock()
+        self._files: dict[str, zipfile.ZipInfo] = {}          # "c:/windows/x" -> entry
+        self._dirs: dict[str, dict[str, tuple[str, bool]]] = {}   # "c:/windows" -> {lower name: (name, is_dir)}
+        drives: set[str] = set()
+        for info in self._zip.infolist():
+            name = info.filename.replace("\\", "/").strip("/")
+            parts = name.split("/")
+            if len(parts) < 2 or len(parts[0]) != 1 or not parts[0].isalpha() or info.is_dir():
+                continue                                       # manifest, stray root files
+            drive = parts[0].upper() + ":"
+            drives.add(drive)
+            path_parts = [drive] + parts[1:]
+            for i in range(1, len(path_parts)):
+                parent = "/".join(path_parts[:i]).lower()
+                child = path_parts[i]
+                self._dirs.setdefault(parent, {})[child.lower()] = (child, i < len(path_parts) - 1)
+            self._files["/".join(path_parts).lower()] = info
+        self._times: dict[str, dict] = {}
+        try:
+            with self._zip.open(self.MANIFEST) as fh:
+                for row in csv.DictReader(io.TextIOWrapper(fh, "utf-8-sig")):
+                    a = row.get("archive_path", "").strip("/")
+                    if a and len(a) > 2 and a[1] == "/":
+                        self._times[(a[0].upper() + ":" + a[1:]).lower()] = row
+        except KeyError:
+            pass
+        system = next((d for d in sorted(drives) if f"{d.lower()}/windows" in self._dirs), None)
+        self.info = EvidenceInfo(kind="collection", path=str(self.path), system_drive=system or "C:",
+                                 drives=sorted(drives), os="windows" if system else "unknown")
+        if self._times:
+            self.info.os_version = "DFIR Imager collection"
+
+    def _key(self, path: str) -> str:
+        drive, rest = split_drive(path)
+        drive = drive or self.info.system_drive
+        return (drive + ("/" + rest if rest else "")).lower().rstrip("/")
+
+    def listdir(self, path: str) -> list[tuple[str, bool]]:
+        drive, rest = split_drive(path)
+        if not drive and not rest:
+            return [(d, True) for d in self.info.drives]
+        return list(self._dirs.get(self._key(path), {}).values())
+
+    def is_dir(self, path: str) -> bool:
+        return self._key(path) in self._dirs
+
+    def is_file(self, path: str) -> bool:
+        return self._key(path) in self._files
+
+    def open(self, path: str) -> BinaryIO:
+        info = self._files.get(self._key(path))
+        if info is None:
+            raise FileNotFoundError(path)
+        with self._lock:
+            data = self._zip.open(info)
+        lock = self._lock
+
+        class Locked:                       # zipfile reads share one file handle: serialize them
+            def read(self, n=-1):
+                with lock:
+                    return data.read(n)
+
+            def seek(self, *a):
+                with lock:
+                    return data.seek(*a)
+
+            def tell(self):
+                return data.tell()
+
+            def close(self):
+                data.close()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.close()
+
+        return Locked()
+
+    def stat(self, path: str) -> FileStat:
+        key = self._key(path)
+        info = self._files.get(key)
+        if info is None:
+            raise FileNotFoundError(path)
+        row = self._times.get(key)
+        if row:
+            def parse(v):
+                try:
+                    return datetime.fromisoformat(v.replace("Z", "+00:00")) if v else None
+                except ValueError:
+                    return None
+            return make_stat(info.file_size, parse(row.get("modified_utc")), parse(row.get("accessed_utc")),
+                             parse(row.get("mft_changed_utc")), parse(row.get("created_utc")))
+        dt = datetime(*info.date_time)
+        return make_stat(info.file_size, dt, dt, dt, 0)
+
+    def open_special(self, name: str) -> BinaryIO | None:
+        rel = {"$MFT": "$MFT", "$LogFile": "$LogFile", "$J": "$Extend/$J"}.get(name)
+        if not rel:
+            return None
+        try:
+            return self.open(f"{self.info.system_drive}/{rel}")
+        except FileNotFoundError:
+            return None
+
+    def close(self) -> None:
+        self._zip.close()
+
+
 def open_evidence(path: Path) -> EvidenceSource:
     path = Path(path)
     if path.is_dir():
         return DirectorySource(path)
+    if path.suffix.lower() == ".zip":
+        return ZipSource(path)
     return DissectSource(path)
 
 
@@ -395,5 +543,5 @@ def copy_stream(src: BinaryIO, dest: Path, skip_leading_zeros: bool = False, chu
     return n
 
 
-__all__ = ["EvidenceSource", "DirectorySource", "DissectSource", "EvidenceInfo", "FileStat", "open_evidence",
+__all__ = ["EvidenceSource", "DirectorySource", "DissectSource", "ZipSource", "EvidenceInfo", "FileStat", "open_evidence",
            "copy_stream", "split_drive"]

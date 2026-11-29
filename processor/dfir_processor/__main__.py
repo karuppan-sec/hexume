@@ -3,6 +3,9 @@
     dfir-processor                       start the application
     dfir-processor --self-test OUT.json  check the installation, write a report
                    [--evidence PATH] [--ez-folder DIR]
+    dfir-processor --mount EVIDENCE DRIVE [--label NAME] [--status FILE]
+                                         read-only, no-execute mount (needs WinFsp);
+                                         runs until the process is stopped
 """
 
 import sys
@@ -18,6 +21,14 @@ def main() -> int:
 
         out = args[1] if len(args) > 1 and not args[1].startswith("--") else "dfir-processor-selftest.json"
         return run(out, evidence=opt("--evidence"), ez_folder=opt("--ez-folder"))
+
+    if args and args[0] == "--mount" and len(args) >= 3:
+        from .core.mount import run_mount
+
+        def opt2(name):
+            return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+
+        return run_mount(args[1], args[2], label=opt2("--label") or "Evidence", status_file=opt2("--status"))
 
     from PySide6.QtWidgets import QApplication
 

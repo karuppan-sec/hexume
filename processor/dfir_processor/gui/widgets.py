@@ -16,6 +16,8 @@ GLYPHS = {
     "artifacts": "",  # library
     "yara": "",       # shield
     "settings": "",
+    "mount": "",     # hard drive
+    "vm": "",        # monitor
     "folder": "",
     "document": "",
     "search": "",

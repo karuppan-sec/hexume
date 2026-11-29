@@ -4,8 +4,8 @@ Two tools that make acquisition and processing of evidence easier:
 
 | Tool | Status | What it does |
 |---|---|---|
-| **Imager** (`imager/`) | v0.1 | Forensic disk acquisition to **E01** / raw on Windows and Linux, with case details, primary-copy HDD serial, hashing, verification, live sector map and reports. |
-| **Processor** (`processor/`) | v0.1 | Opens images or triage folders, extracts Windows artifacts and parses them with Eric Zimmerman's tools, YARA-scans user files, review UI. Read-only/no-execute mount: planned. |
+| **Imager** (`imager/`) | v0.2 | Three modes: **full disk** imaging to E01 / raw, **targeted logical** collection of chosen files and folders, and **Windows forensic artifacts** only. Case details, primary-copy HDD serial, hashing, verification, live sector map and reports. |
+| **Processor** (`processor/`) | v0.2 | Opens images, Imager collections or triage folders, extracts Windows artifacts and parses them with Eric Zimmerman's tools, YARA-scans user files, review UI, one-click **read-only / no-execute mount**, and **boots disk images as an isolated Hyper-V VM** through Arsenal Image Mounter. |
 
 Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor.
 
@@ -13,7 +13,37 @@ Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor.
 
 ## Imager
 
-### Features (v0.1)
+Light, minimal interface by default (dark appearance can be switched on in the sidebar). The start screen offers
+three modes:
+
+| Mode | Output | For |
+|---|---|---|
+| **Full disk imaging** | E01 / raw image of a physical disk (features below) | complete, sector-level acquisition |
+| **Targeted logical imaging** | ZIP64 collection of the files and folders you choose | specific user data, shares, single folders |
+| **Windows forensic artifacts** | ZIP64 collection of KAPE-style targets from a Windows volume or folder | fast triage |
+
+### Collections (targeted logical / Windows artifacts)
+
+- **Container**: ZIP64, stored (no compression) so file content is kept byte for byte, UTF-8 names, with each
+  file's NTFS created / modified / accessed times in the ZIP's NTFS extra field (7-Zip and Windows show them).
+  The archive keeps the original hierarchy; artifact collections are laid out as `C/Windows/...`,
+  `C/Users/<name>/...`.
+- **Manifest**: `DFIR-Collection-Manifest.csv` inside the ZIP and next to it: per file status, method, source and
+  archive path, size, MD5, SHA-1, SHA-256, CRC-32, the four NTFS timestamps (UTC), attributes, and why a file
+  was skipped.
+- **Locked files** (registry hives, event logs, `$MFT`, `$LogFile`, `$UsnJrnl:$J`): read from the raw NTFS volume
+  with [libfsntfs](https://github.com/libyal/libfsntfs) when the Imager runs as administrator and the source is a
+  volume root, so they are collected while Windows is running and without changing access times. Otherwise the
+  normal file API is used and locked files are listed as skipped.
+- **Artifact targets**: $MFT, USN journal, $LogFile, system and user registry hives (incl. RegBack, NTUSER.DAT,
+  UsrClass.dat, transaction logs), Amcache, Prefetch, RecentFileCache, SRUM, scheduled tasks, event logs, SUM,
+  LNK files, jump lists, Windows Timeline, PowerShell history, Recycle Bin `$I` files, browser profiles.
+  Symbolic links and junctions are never followed; Public / Default profiles are skipped.
+- **Verification**: re-reads the finished container, checks every entry's CRC-32 and SHA-256 against the
+  manifest, and hashes the whole container (MD5, SHA-1, SHA-256, in the case record and report).
+- Same case record (`.case.json`), log and HTML/PDF report as disk images; the Processor opens the ZIP directly.
+
+### Full disk imaging: features
 
 - **Sources**: physical disks (`\\.\PhysicalDriveN`, `/dev/sdX`, `/dev/nvmeXnY`), or an existing raw image file.
   Shows model, serial, firmware, bus, size, sector sizes, volumes; flags the **system disk**.
@@ -119,14 +149,23 @@ Results so far (96 MiB sample: random / zeros / text, Windows 11, libewf 2024050
 | Ex01 | **fail** (data mismatch) | `ewfverify` reads a different SHA-256 → libewf issue, format disabled |
 | E01 with injected faults (44 bad sectors in 3 ranges, 1 flaky, 1 slow area) | pass | hashes equal an independent Python calculation of the zero-filled source; `ewfinfo` lists the 3 bad ranges; mapfile offsets exact; 2 slow/retried blocks |
 
-Not yet tested: a real physical disk as administrator/root, a physically failing disk (only simulated faults
-so far), cancel mid-acquisition, Linux build.
+Collections (`collection_test`, Windows 11, not elevated):
+
+| Test | Result |
+|---|---|
+| Logical: 6 files incl. hidden, empty, Unicode names | verified; Python `zipfile` test OK, files byte-identical, MD5/SHA-256 match; 7-Zip "Everything is Ok" and shows the original NTFS times |
+| Artifacts on a synthetic Windows tree (junction, Public profile, `$R` files, non-`.pf` files) | 18 files in `C/...` layout, junction not followed, Public / `$R` / non-`.pf` excluded, `$MFT`/`$J` skipped with the reason "source is a folder"; verified |
+| Disk imaging after the refactor (injected faults) | same MD5 as before, 44 bad sectors in 3 ranges, verified |
+
+Not yet tested: raw NTFS reading of locked files as administrator (the elevated test was not run), a real
+physical disk as administrator/root, a physically failing disk (only simulated faults so far), cancel
+mid-acquisition, Linux build.
 
 ### Roadmap (Imager)
 
 - HPA / DCO detection (ATA pass-through), NVMe namespace info
 - Per-segment hashes in the case record; hashing of a second copy for the working copy
-- Logical (L01) acquisition of folders
+- L01 output for logical collections (in addition to ZIP)
 - Command-line mode for scripted acquisitions
 - Skip-ahead for large bad areas (ddrescue-style)
 - Signed installers (MSI / AppImage)
@@ -140,8 +179,9 @@ Python 3.12 + PySide6, minimal light (Apple-style) interface.
 ### What it does
 
 1. **New Case**: choose an E01/raw/VMDK/VHDX image (opened through
-   [dissect](https://github.com/fox-it/dissect), AGPL-3.0) or a triage folder (e.g. KAPE output). If the Imager's
-   `<name>.case.json` sits next to the image, case details and acquisition hashes are filled in automatically.
+   [dissect](https://github.com/fox-it/dissect), AGPL-3.0), a DFIR Imager collection (`.zip`, read in place with the
+   manifest's original timestamps) or a triage folder (e.g. KAPE output). If the Imager's `<name>.case.json` sits
+   next to the evidence, case details and acquisition / container hashes are filled in automatically.
    The evidence is only ever opened read-only.
 2. **Forensic-artifact bucket**: artifact files are copied out of the evidence into `<case>/extracted/` with the
    original hierarchy, SHA-256 hashed and logged with their timestamps (`extracted_files` in `case.db`), then parsed
@@ -162,7 +202,18 @@ Python 3.12 + PySide6, minimal light (Apple-style) interface.
 4. **Review**: tables grouped by category, instant search, lazy paging (large $MFT / event-log tables stay
    responsive), row inspector, CSV export. YARA matches with rule, path, SHA-256 and match offsets.
 
-Case folder layout: `case.json`, `case.db` (SQLite), `extracted/`, `ez_output/<module>/`, `logs/`.
+5. **Mount**: one click presents the evidence as a drive letter with the original folder structure, through
+   [WinFsp](https://github.com/winfsp/winfsp) (its installer is bundled and runs on first use, one UAC prompt).
+   The volume is read-only (writes, renames, deletes and timestamp changes are refused) and files have no
+   execute permission (programs cannot be started and DLLs cannot be loaded from it).
+6. **Virtual Machine**: boots a disk image in Hyper-V. [Arsenal Image Mounter](https://arsenalrecon.com) (free CLI,
+   downloaded by the user) mounts the image read-only with a **write overlay**: everything the running system writes
+   goes to a differencing file in `<case>/vm/`, which is kept for analysis. The VM gets the image as a pass-through
+   disk, **no network adapter**, no checkpoints, generation 2 + Secure Boot for GPT disks, generation 1 otherwise.
+   Launch and shut down each run one elevated script (one UAC prompt); the first launch installs the AIM driver.
+   Signing in needs a password of an account on the imaged system (the free AIM does not bypass logon).
+
+Case folder layout: `case.json`, `case.db` (SQLite), `extracted/`, `ez_output/<module>/`, `logs/`, `vm/`.
 
 ### Setup
 
@@ -179,6 +230,11 @@ EZ tools are not bundled. Download them with `Get-ZimmermanTools.ps1` from
 - `-NetVersion 4`: runs on the .NET Framework built into Windows. AmcacheParser, SQLECmd and WxTCmd have no
   .NET 4 build.
 - `-NetVersion 10`: all tools, needs the .NET 10 runtime.
+
+For **Virtual Machine**, download the Arsenal Image Mounter CLI (aim_cli) and choose its folder under **Settings**
+(or place it in `processor\third_party\aim\cli` for development, or an `aim` folder next to the exe). For E01
+images put `libewf.dll`, `zlib.dll` and `bzip2.dll` next to `aim_cli.exe`; AIM does not search its `lib\x64`
+folder. Hyper-V must be enabled.
 
 ### Packaging (Windows exe)
 
@@ -206,7 +262,17 @@ cd processor
 Tested so far (Windows 11): core tests (paths, user discovery, extraction + hashing, CSV import, path mapping);
 a synthetic triage folder with genuine LNK files parsed by LECmd 2026.11 (3 records, evidence paths); YARA-X scan
 finding both planted test markers and skipping a broken rule file; all pages rendered off-screen; dissect failing
-cleanly on an image without a filesystem.
+cleanly on an image without a filesystem; an Imager artifact collection (`.zip`) processed end to end (LECmd rows,
+case details pre-filled from the `.case.json`).
+
+Mount (WinFsp 2.2): browse, read, hashes and original timestamps match the source; creating, modifying,
+deleting, renaming files, creating folders and changing timestamps are all refused; starting an exe from the
+drive and `LoadLibrary` on a DLL from it are refused; files can be copied out.
+
+Virtual Machine (AIM 3.12.344, Hyper-V, 96 MiB test E01 without an OS): AIM driver installed and its services
+started without a reboot, image mounted with libewf and a write overlay, disk taken offline on the host,
+generation 1 VM created with zero network adapters and started (Hyper-V state Running), then turned off,
+removed and the image dismounted; evidence MD5 identical before and after every step.
 
 **Not yet tested: a real Windows E01** (dissect volume/NTFS access, $MFT/$J extraction, the other EZ modules on
 genuine registry, Prefetch and event-log files).

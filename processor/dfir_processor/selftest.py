@@ -118,11 +118,33 @@ def run(report_path: str, evidence: str | None = None, ez_folder: str | None = N
             # "Failed to load target" means dissect's loaders ran and found no filesystem
             return f"dissect responded: {type(e).__name__}: {str(e)[:120]}"
 
+    def mount_driver():
+        from .core.mount import bundled_winfsp_msi, winfsp_dll
+        dll = winfsp_dll()
+        msi = bundled_winfsp_msi()
+        return (f"WinFsp installed ({dll})" if dll else "WinFsp not installed") + \
+               f"; bundled installer: {msi.name if msi else 'missing'}"
+
+    def virtual_machine():
+        from .core.vm import AimSetup, aim_driver_installed, hyperv_available
+        folder = ""
+        try:
+            from PySide6.QtCore import QSettings
+            folder = str(QSettings("DFIR-Suite", "DFIR Processor").value("aim/folder", "") or "")
+        except Exception:
+            pass
+        a = AimSetup.discover(folder)
+        return (f"Hyper-V {'available' if hyperv_available() else 'not enabled'}; "
+                f"aim_cli {a.cli or 'not found'}; libewf {'yes' if a.ewf else 'no'}; "
+                f"AIM driver {'installed' if aim_driver_installed() else 'not installed'}")
+
     _step(report, "versions", versions)
     _step(report, "dissect plugins", dissect_plugins)
     _step(report, "yara-x", yara)
     _step(report, "case + extraction + import", pipeline)
     _step(report, "EZ tools", eztools)
+    _step(report, "mount driver", mount_driver)
+    _step(report, "virtual machine", virtual_machine)
     if evidence:
         _step(report, "open evidence", open_evidence)
     tmp.cleanup()

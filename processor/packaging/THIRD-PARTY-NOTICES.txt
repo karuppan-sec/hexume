@@ -1,4 +1,4 @@
-DFIR Processor 0.1.0 - third-party components
+DFIR Processor 0.2.0 - third-party components
 =============================================
 
 This package bundles the following components. Each remains under its own
@@ -26,6 +26,16 @@ backports.zstd / Zstandard        BSD-3-Clause
 tzdata                            Apache-2.0
 Pygments                          BSD-2-Clause
 fusepy                            ISC
+WinFsp 2.2 (Bill Zissimopoulos)   GPL-3.0 with a FLOSS exception
+  winfsp/winfsp-2.2.26323.msi,       https://github.com/winfsp/winfsp
+  bundled unmodified and installed  The FLOSS exception covers use by free /
+  only when the user mounts         open-source programs. If DFIR Suite is ever
+                                    distributed under a non-FLOSS license, a
+                                    commercial WinFsp license is required.
+
+Not included: Arsenal Image Mounter (Arsenal Recon). The Virtual Machine page
+uses the free aim_cli command-line tools that the user downloads and accepts
+the Arsenal Recon license for: https://arsenalrecon.com
 
 Not included: Eric Zimmerman's tools. Download them separately from
 https://ericzimmerman.github.io (Get-ZimmermanTools.ps1); they are used under

@@ -42,6 +42,14 @@ class AppState(QObject):
     def rules_folder(self, path: str) -> None:
         self.settings.setValue("yara/rules", path)
 
+    @property
+    def aim_folder(self) -> str:
+        return str(self.settings.value("aim/folder", "") or "")
+
+    @aim_folder.setter
+    def aim_folder(self, path: str) -> None:
+        self.settings.setValue("aim/folder", path)
+
     # -- case -------------------------------------------------------------------
     def set_case(self, case: Case | None, source: EvidenceSource | None) -> None:
         if self.source and self.source is not source:

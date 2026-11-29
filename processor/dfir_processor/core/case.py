@@ -80,7 +80,8 @@ class CaseInfo:
         """Pre-fill from the DFIR Imager's <name>.case.json next to the image."""
         data = json.loads(record_path.read_text(encoding="utf-8"))
         c = data.get("case", {})
-        acq = data.get("acquisition", {}).get("hashes", {})
+        a = data.get("acquisition", {})
+        acq = a.get("hashes") or a.get("containerHashes") or {}     # disk image / collection container
         return CaseInfo(
             case_number=c.get("caseNumber", ""),
             evidence_number=c.get("evidenceNumber", ""),
@@ -99,7 +100,7 @@ class CaseInfo:
 def find_imager_record(image_path: Path) -> Path | None:
     """<name>.E01 -> <name>.case.json (written by the DFIR Imager)."""
     stem = image_path.name
-    stem = re.sub(r"\.(E01|Ex01|e01|dd|raw|img|001)$", "", stem)
+    stem = re.sub(r"\.(E01|Ex01|e01|dd|raw|img|001|zip)$", "", stem)
     candidate = image_path.with_name(stem + ".case.json")
     return candidate if candidate.exists() else None
 

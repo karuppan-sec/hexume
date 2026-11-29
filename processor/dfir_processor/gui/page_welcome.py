@@ -89,7 +89,7 @@ class NewCaseDialog(QDialog):
         f.setHorizontalSpacing(14)
         f.setVerticalSpacing(10)
         self.evidence = QLineEdit()
-        self.evidence.setPlaceholderText("E01, raw image, or a triage folder")
+        self.evidence.setPlaceholderText("E01 / raw image, DFIR Imager collection (.zip), or a triage folder")
         b_img = QPushButton("Image…")
         b_dir = QPushButton("Folder…")
         f.addRow("Evidence", hbox(self.evidence, b_img, b_dir))
@@ -133,7 +133,7 @@ class NewCaseDialog(QDialog):
         self.evidence.editingFinished.connect(self._evidence_changed)
 
     def _pick_image(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Select image", "", "Forensic images (*.E01 *.Ex01 *.dd *.raw *.img *.001 *.vmdk *.vhd *.vhdx);;All files (*)")
+        f, _ = QFileDialog.getOpenFileName(self, "Select image", "", "Evidence (*.E01 *.Ex01 *.dd *.raw *.img *.001 *.vmdk *.vhd *.vhdx *.zip);;DFIR Imager collections (*.zip);;All files (*)")
         if f:
             self.evidence.setText(str(Path(f)))
             self._evidence_changed()

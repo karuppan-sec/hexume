@@ -1,4 +1,4 @@
-"""Settings: EZ tools location."""
+"""Settings: EZ tools and Arsenal Image Mounter locations."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from ..core.eztools import TOOLS
+from ..core.vm import AimSetup
 from . import theme
 from .widgets import Card, PageHeader, hbox, label
 
@@ -42,6 +43,22 @@ class SettingsPage(QWidget):
         self.grid.setVerticalSpacing(6)
         card.add(self.grid)
         lay.addWidget(card)
+
+        aim = Card("Arsenal Image Mounter")
+        aim.add(label("Used by Virtual Machine to boot disk images in Hyper-V. Download the free command-line "
+                      "tools (aim_cli) from Arsenal Recon, unpack them, and choose the folder that contains "
+                      "aim_cli.exe. For E01 images, libewf.dll, zlib.dll and bzip2.dll must be in the same folder as aim_cli.exe.", "secondary",
+                      wrap=True))
+        self.aim_folder = QLineEdit(state.aim_folder)
+        self.aim_folder.setPlaceholderText("Folder containing aim_cli.exe (leave empty to use the built-in search)")
+        aim_pick = QPushButton("Choose…")
+        aim_site = QPushButton("Open download page")
+        aim_site.setObjectName("link")
+        aim.add(hbox(self.aim_folder, aim_pick))
+        self.aim_status = label("", "tertiary", wrap=True)
+        aim.add(hbox(aim_site, None))
+        aim.add(self.aim_status)
+        lay.addWidget(aim)
         lay.addStretch()
         scroll.setWidget(inner)
         outer = QVBoxLayout(self)
@@ -51,7 +68,32 @@ class SettingsPage(QWidget):
         pick.clicked.connect(self._pick)
         self.folder.editingFinished.connect(self._apply)
         site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://ericzimmerman.github.io/")))
+        aim_pick.clicked.connect(self._pick_aim)
+        self.aim_folder.editingFinished.connect(self._apply_aim)
+        aim_site.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl("https://arsenalrecon.com/products/arsenal-image-mounter")))
         self._refresh()
+        self._refresh_aim()
+
+    def _pick_aim(self):
+        d = QFileDialog.getExistingDirectory(self, "Select Arsenal Image Mounter folder", self.aim_folder.text())
+        if d:
+            self.aim_folder.setText(str(Path(d)))
+            self._apply_aim()
+
+    def _apply_aim(self):
+        self.state.aim_folder = self.aim_folder.text().strip()
+        self._refresh_aim()
+        self.state.caseChanged.emit()
+
+    def _refresh_aim(self):
+        a = AimSetup.discover(self.state.aim_folder)
+        if a.cli:
+            parts = [f"<span style='color:{theme.SUCCESS}'>●</span>&nbsp; aim_cli: {a.cli}",
+                     f"driver setup: {a.driver_dir or 'not found'}", f"libewf (E01): {'yes' if a.ewf else 'missing'}"]
+            self.aim_status.setText("<br>".join(parts))
+        else:
+            self.aim_status.setText(f"<span style='color:{theme.TERTIARY}'>○</span>&nbsp; aim_cli.exe not found")
 
     def _pick(self):
         d = QFileDialog.getExistingDirectory(self, "Select EZ tools folder", self.folder.text())
