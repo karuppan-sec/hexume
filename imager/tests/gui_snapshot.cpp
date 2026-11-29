@@ -10,6 +10,8 @@
 #include <QApplication>
 #include <QDir>
 #include <QPixmap>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTextStream>
 #include <QTimer>
 #include <QFileInfo>
@@ -159,5 +161,42 @@ int main(int argc, char *argv[])
                      {QStringLiteral("E:/Cases/2026-CYB-0142/Triage_EV-002.manifest.csv"), 98213ull}};
     w.showPage(5);
     shot(QStringLiteral("A6-artifacts-complete"));
+
+    // Small (not maximized) window: pages must scroll, not squeeze their fields
+    w.resize(w.minimumSize());
+    w.showPage(2);
+    shot(QStringLiteral("S1-case-small-light"));
+
+    // Log colouring: lines about files that were not collected are red
+    w.showPage(4);
+    if (auto *acq = w.findChild<AcquirePage *>()) {
+        for (const char *line : {
+                 "2026-11-29T17:33:38.700Z  Collecting 412 files from C:\\ (Windows artifacts)",
+                 "2026-11-29T17:33:38.808Z  Raw NTFS access to C: unavailable: Cannot open \\\\.\\C: for raw NTFS reading - using normal file access",
+                 "2026-11-29T17:33:38.808Z  SKIPPED C:\\$MFT: raw NTFS access unavailable",
+                 "2026-11-29T17:33:38.809Z  SKIPPED C:\\Windows\\System32\\config\\SYSTEM: cannot open (The process cannot access the file because it is being used by another process.)",
+                 "2026-11-29T17:33:39.120Z  Collected C:\\Windows\\Prefetch\\CMD.EXE-0BD30981.pf (4.2 KiB)",
+                 "2026-11-29T17:33:39.300Z  Verifying container"})
+            QMetaObject::invokeMethod(acq, "onLog", Qt::DirectConnection, Q_ARG(QString, QString::fromLatin1(line)));
+        if (auto *area = qobject_cast<QScrollArea *>(acq->parentWidget()->parentWidget())) {   // show the log
+            app.processEvents();
+            area->verticalScrollBar()->setValue(area->verticalScrollBar()->maximum());
+        }
+    }
+    shot(QStringLiteral("S2-collecting-log-light"));
+    r.failedItems = {QStringLiteral("C:\\$MFT - raw NTFS access unavailable"),
+                     QStringLiteral("C:\\Windows\\System32\\config\\SYSTEM - cannot open (being used by another process)"),
+                     QStringLiteral("C:\\Users\\alice\\NTUSER.DAT - cannot open (being used by another process)")};
+    r.filesFailed = 3;
+    w.showPage(5);
+    shot(QStringLiteral("S3-complete-skipped-light"));
+
+    setDarkThemeEnabled(true);
+    applyTheme(app);
+    w.showPage(2);
+    shot(QStringLiteral("S4-case-small-dark"));
+    w.showPage(5);
+    shot(QStringLiteral("S5-complete-skipped-dark"));
+    setDarkThemeEnabled(false);
     return 0;
 }

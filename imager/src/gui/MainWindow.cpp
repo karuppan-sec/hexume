@@ -17,6 +17,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QThread>
@@ -24,11 +25,30 @@
 
 namespace dfir {
 
+namespace {
+
+// Every wizard page sits in a frameless, transparent scroll area: when the window is shorter than a page,
+// the page keeps its natural size and scrolls instead of squeezing its fields.
+QWidget *scrollable(QWidget *page)
+{
+    auto *area = new QScrollArea;
+    area->setObjectName(QStringLiteral("pageScroll"));
+    area->setFrameShape(QFrame::NoFrame);
+    area->setWidgetResizable(true);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    area->setWidget(page);
+    area->viewport()->setAutoFillBackground(false);
+    page->setAutoFillBackground(false);
+    return area;
+}
+
+} // namespace
+
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
     setWindowTitle(QStringLiteral("%1 %2").arg(QStringLiteral(DFIR_APP_NAME), QStringLiteral(DFIR_VERSION_STRING)));
     resize(1240, 820);
-    setMinimumSize(1000, 680);
+    setMinimumSize(1040, 680);      // widest page (SHA-256 hash table) fits without horizontal scrolling
 
     auto *central = new QWidget;
     auto *root = new QHBoxLayout(central);
@@ -66,7 +86,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_finish = new FinishPage(&m_ctx);
     for (QWidget *w : std::initializer_list<QWidget *>{m_start, m_disk, m_logical, m_artifacts, m_dest, m_case, m_review,
                                                         m_acquire, m_finish})
-        m_stack->addWidget(w);
+        m_stack->addWidget(scrollable(w));
     pl->addWidget(m_stack, 1);
 
     m_nav = new QWidget;
@@ -166,7 +186,7 @@ void MainWindow::showStart()
 {
     m_index = -1;
     m_flow.clear();
-    m_stack->setCurrentWidget(m_start);
+    m_stack->setCurrentWidget(m_start->parentWidget()->parentWidget());   // its scroll area
     m_titles->setVisible(false);
     m_nav->setVisible(false);
     m_modeLabel->setText(tr("Forensic acquisition"));
@@ -218,7 +238,7 @@ void MainWindow::goTo(int index)
 {
     m_index = index;
     WizardPage *p = m_flow[index];
-    m_stack->setCurrentWidget(p);
+    m_stack->setCurrentWidget(p->parentWidget()->parentWidget());         // its scroll area
     m_titles->setVisible(true);
     m_pageTitle->setText(p->title());
     m_pageSubtitle->setText(p->subtitle());

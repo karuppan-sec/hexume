@@ -22,8 +22,10 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QStringList>
 #include <QStyle>
 #include <QTableWidget>
+#include <QTextCursor>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -214,9 +216,33 @@ void AcquirePage::onBadSectors(quint64 count)
     m_bad->style()->polish(m_bad);
 }
 
+namespace {
+
+// Log lines about data that was NOT acquired: shown in red so they stand out while collecting.
+bool isProblemLine(const QString &line)
+{
+    static const QStringList marks = {QStringLiteral(" SKIPPED "), QStringLiteral(" FAILED"), QStringLiteral(" ERROR"),
+                                      QStringLiteral("unavailable"), QStringLiteral("unreadable")};
+    for (const QString &m : marks)
+        if (line.contains(m, Qt::CaseSensitive))
+            return true;
+    return line.startsWith(QStringLiteral("SKIPPED")) || line.startsWith(QStringLiteral("FAILED"));
+}
+
+void appendColoured(QPlainTextEdit *view, const QString &line, const QColor &colour, bool bold = false)
+{
+    view->appendHtml(QStringLiteral("<span style=\"color:%1;%2 white-space:pre\">%3</span>")
+                         .arg(colour.name(), bold ? QStringLiteral(" font-weight:600;") : QString(), line.toHtmlEscaped()));
+}
+
+} // namespace
+
 void AcquirePage::onLog(const QString &line)
 {
-    m_log->appendPlainText(line);
+    if (isProblemLine(line))
+        appendColoured(m_log, line, themeColor(QStringLiteral("danger")));
+    else
+        m_log->appendPlainText(line);
 }
 
 // ===========================================================================
@@ -383,15 +409,19 @@ void FinishPage::enterPage()
     for (const QString &p : {r.sidecarPath, r.reportPdfPath, r.reportHtmlPath, r.mapfilePath, r.sectorMapImagePath, r.logPath})
         if (!p.isEmpty() && QFileInfo::exists(p))
             files << p;
-    if (!r.failedItems.isEmpty()) {
-        files << QString() << tr("Not collected:");
-        files << r.failedItems.mid(0, 100);
-        if (r.failedItems.size() > 100)
-            files << tr("... %1 more in the manifest").arg(r.failedItems.size() - 100);
-    }
     if (!r.warnings.isEmpty())
         files << QString() << tr("Warnings:") << r.warnings;
     m_files->setPlainText(files.join(QLatin1Char('\n')));
+    if (!r.failedItems.isEmpty()) {           // files that were not collected: in red, after the outputs
+        const QColor red = themeColor(QStringLiteral("danger"));
+        m_files->appendPlainText(QString());
+        appendColoured(m_files, tr("Not collected (%1):").arg(r.failedItems.size()), red, true);
+        for (const QString &item : r.failedItems.mid(0, 100))
+            appendColoured(m_files, item, red);
+        if (r.failedItems.size() > 100)
+            appendColoured(m_files, tr("... %1 more in the manifest").arg(r.failedItems.size() - 100), red);
+        m_files->moveCursor(QTextCursor::Start);
+    }
     m_map->setMap(m_ctx->map);
     m_map->setLive(false);
     m_openPdf->setEnabled(QFileInfo::exists(r.reportPdfPath));

@@ -1,5 +1,7 @@
 #include "NtfsRawReader.h"
 
+#include <QStringList>
+
 #ifdef DFIR_HAVE_LIBFSNTFS
 #  include <libfsntfs.h>
 #  include <string>
@@ -28,11 +30,23 @@ QString takeError(libfsntfs_error_t *&error)
 {
     if (!error)
         return QStringLiteral("unknown libfsntfs error");
-    char buf[1024] = {};
-    libfsntfs_error_sprint(error, buf, sizeof(buf));
+    // The whole chain, innermost (the actual reason) first: the last line alone is only the generic
+    // summary ("unable to open volume") and hides why, e.g. "unable to read ... The parameter is incorrect".
+    char buf[8192] = {};
+    if (libfsntfs_error_backtrace_sprint(error, buf, sizeof(buf)) < 0)
+        libfsntfs_error_sprint(error, buf, sizeof(buf));
     libfsntfs_error_free(&error);
     error = nullptr;
-    return QString::fromUtf8(buf).trimmed().section(QLatin1Char('\n'), -1);
+    QStringList lines;
+    for (const QString &l : QString::fromUtf8(buf).split(QLatin1Char('\n')))
+        if (!l.trimmed().isEmpty())
+            lines << l.trimmed();
+    if (lines.isEmpty())
+        return QStringLiteral("unknown libfsntfs error");
+    if (lines.size() == 1)
+        return lines.first();
+    return QStringLiteral("%1 | cause: %2 | chain: %3")
+        .arg(lines.last(), lines.first(), lines.mid(1, lines.size() - 2).join(QStringLiteral(" > ")));
 }
 
 class RawFile final : public NtfsRawFile {

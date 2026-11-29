@@ -29,6 +29,23 @@ quint64 AcquisitionResult::badSectorCount() const
     return n;
 }
 
+QString cleanDeviceString(const QString &s)
+{
+    QString out;
+    out.reserve(s.size());
+    for (const QChar c : s)
+        if (c.isPrint())
+            out += c;
+    return out.simplified();
+}
+
+bool isUsableSerial(const QString &serial)
+{
+    QString visible = cleanDeviceString(serial);
+    visible.remove(QLatin1Char(' '));
+    return visible.size() >= 4;
+}
+
 QString formatBytes(quint64 bytes)
 {
     // Decimal units (as printed on drive labels) plus exact byte count is

@@ -128,3 +128,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 QToolTip { background: #161b22; color: #e6edf3; border: 1px solid #30363d; padding: 4px 6px; }
 QMessageBox { background: #161b22; }
+
+/* wizard pages scroll instead of squeezing (MainWindow scrollable()) */
+QScrollArea#pageScroll { background: transparent; border: none; }
+QScrollArea#pageScroll > QWidget > QWidget { background: transparent; }

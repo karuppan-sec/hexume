@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DFIRImager VERSION 0.2.0 LANGUAGES CXX)
+project(DFIRImager VERSION 0.2.1 LANGUAGES CXX)
 set(DFIR_APP_NAME "DFIR Imager")
 
 set(CMAKE_CXX_STANDARD 17)

@@ -156,10 +156,18 @@ Collections (`collection_test`, Windows 11, not elevated):
 | Logical: 6 files incl. hidden, empty, Unicode names | verified; Python `zipfile` test OK, files byte-identical, MD5/SHA-256 match; 7-Zip "Everything is Ok" and shows the original NTFS times |
 | Artifacts on a synthetic Windows tree (junction, Public profile, `$R` files, non-`.pf` files) | 18 files in `C/...` layout, junction not followed, Public / `$R` / non-`.pf` excluded, `$MFT`/`$J` skipped with the reason "source is a folder"; verified |
 | Disk imaging after the refactor (injected faults) | same MD5 as before, 44 bad sectors in 3 ranges, verified |
+| Raw NTFS on the live system volume `C:` (administrator), 0.2.1 | a 3 MB file held open exclusively by another process (normal read refused) collected via raw NTFS; SHA-256 equals the original, container verified |
+| Real disk: 16 GB USB stick (administrator), 0.2.0 | 5-segment E01 in 15 min, no bad sectors, verification passed |
 
-Not yet tested: raw NTFS reading of locked files as administrator (the elevated test was not run), a real
-physical disk as administrator/root, a physically failing disk (only simulated faults so far), cancel
-mid-acquisition, Linux build.
+**Raw NTFS and libcfile.** libyal's bundled file layer (libcfile) takes a raw device's block size from
+`FILE_ALIGNMENT_INFO.AlignmentRequirement` on Windows Vista and later. That value is a buffer-alignment mask
+(0, 1, 511 …), not the sector size, so reads from `\\.\C:` were not padded to whole sectors and Windows rejected the
+first one ("The parameter is incorrect"); libfsntfs then reported only "unable to open volume". `build-libyal.sh`
+patches this (`scripts/patches/libcfile-device-sector-size.inc`: the logical sector size from
+`IOCTL_DISK_GET_DRIVE_GEOMETRY`, at least 512 bytes) and stops if the patch does not apply. The Imager logs
+libfsntfs's full error chain, root cause first.
+
+Not yet tested: a physically failing disk (only simulated faults so far), cancel mid-acquisition, Linux build.
 
 ### Roadmap (Imager)
 

@@ -68,7 +68,7 @@ QString fieldAt(const BYTE *base, DWORD offset, DWORD total)
     size_t len = 0;
     while (len < maxLen && p[len] != '\0')
         ++len;
-    return QString::fromLatin1(p, static_cast<int>(len)).trimmed();
+    return cleanDeviceString(QString::fromLatin1(p, static_cast<int>(len)));
 }
 
 // Disk numbers backing a volume such as "C:" (spanned volumes -> several).
@@ -364,14 +364,14 @@ QVector<DeviceInfo> DeviceEnumerator::enumerate()
         d.kernelReadOnly = readSys(base + QStringLiteral("/ro")) == QLatin1String("1");
         d.vendor = readSys(base + QStringLiteral("/device/vendor"));
         d.model = readSys(base + QStringLiteral("/device/model"));
-        d.serial = readSys(base + QStringLiteral("/device/serial"));
+        d.serial = cleanDeviceString(readSys(base + QStringLiteral("/device/serial")));
         d.firmware = readSys(base + QStringLiteral("/device/rev"));
         if (d.firmware.isEmpty())
             d.firmware = readSys(base + QStringLiteral("/device/firmware_rev"));
 
         const auto props = udevProps(readSys(base + QStringLiteral("/dev")));
         if (d.serial.isEmpty())
-            d.serial = props.value(QStringLiteral("ID_SERIAL_SHORT"));
+            d.serial = cleanDeviceString(props.value(QStringLiteral("ID_SERIAL_SHORT")));
         if (d.model.isEmpty())
             d.model = props.value(QStringLiteral("ID_MODEL")).replace(QLatin1Char('_'), QLatin1Char(' '));
         const QString bus = props.value(QStringLiteral("ID_BUS"));

@@ -594,7 +594,9 @@ void CasePage::enterPage()
     // Pre-fill the primary copy HDD from the destination drive, unless the
     // investigator has typed something else.
     const auto &dd = m_ctx->destinationDisk;
-    const QString serial = dd ? dd->serial : QString();
+    const QString reported = dd ? cleanDeviceString(dd->serial) : QString();
+    const bool usable = isUsableSerial(reported);
+    const QString serial = usable ? reported : QString();     // never pre-fill junk such as "Q"
     const QString model = dd ? dd->model : QString();
     if (m_primarySerial->text().isEmpty() || m_primarySerial->text() == m_lastAutoSerial)
         m_primarySerial->setText(serial);
@@ -602,8 +604,15 @@ void CasePage::enterPage()
         m_primaryModel->setText(model);
     m_lastAutoSerial = serial;
     m_lastAutoModel = model;
-    m_primaryHint->setText(dd ? tr("Detected from the destination drive %1. Edit if the primary copy is stored elsewhere.").arg(dd->displayName)
-                              : tr("Destination drive could not be identified - enter the serial from the drive label."));
+    if (!dd)
+        m_primaryHint->setText(tr("Destination drive could not be identified - enter the serial from the drive label."));
+    else if (!usable)
+        m_primaryHint->setText(tr("<span style=\"color:%1\">The destination drive %2 does not report a usable serial number%3. "
+                                  "Enter the serial printed on the drive's label.</span>")
+                                   .arg(themeColor(QStringLiteral("danger")).name(), dd->displayName.toHtmlEscaped(),
+                                        reported.isEmpty() ? QString() : tr(" (it reports \"%1\")").arg(reported.toHtmlEscaped())));
+    else
+        m_primaryHint->setText(tr("Detected from the destination drive %1. Edit if the primary copy is stored elsewhere.").arg(dd->displayName));
 }
 
 bool CasePage::commitPage()

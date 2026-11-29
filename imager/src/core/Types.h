@@ -149,6 +149,10 @@ struct AcquisitionResult {
 
 // Helpers
 QString formatBytes(quint64 bytes);
+// Drive strings (serial, model, vendor) as reported by the hardware, without control characters.
+QString cleanDeviceString(const QString &s);
+// A serial worth recording: at least 4 visible characters (some USB sticks report junk such as "Q").
+bool isUsableSerial(const QString &serial);
 QString formatDuration(qint64 seconds);
 QString formatMiB(quint64 bytes);              // "2048 MiB"
 QString imageFormatName(ImageFormat f);
