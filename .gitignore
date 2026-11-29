@@ -1,0 +1,9 @@
+build/
+dist/
+imager/build/
+imager/dist/
+imager/third_party/
+*.user
+.vs/
+.vscode/
+CMakeUserPresets.json

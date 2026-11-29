@@ -1,0 +1,111 @@
+# DFIR Suite
+
+Two tools that make acquisition and processing of evidence easier:
+
+| Tool | Status | What it does |
+|---|---|---|
+| **Imager** (`imager/`) | MVP in progress | Forensic disk acquisition to **E01** / Ex01 / raw on Windows and Linux, with case details, primary-copy HDD serial, hashing, verification and reports. |
+| **Processor** | planned | Opens images, extracts Windows artifacts (Eric Zimmerman tools), YARA-scans user files, read-only/no-execute mount. |
+
+Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor.
+
+---
+
+## Imager
+
+### Features (v0.1)
+
+- **Sources**: physical disks (`\\.\PhysicalDriveN`, `/dev/sdX`, `/dev/nvmeXnY`), or an existing raw image file.
+  Shows model, serial, firmware, bus, size, sector sizes, volumes; flags the **system disk**.
+- **Read-only source access**: the device handle is opened `GENERIC_READ` / `O_RDONLY` only, unbuffered
+  (`FILE_FLAG_NO_BUFFERING` / `O_DIRECT`). On Linux the kernel read-only flag (`BLKROSET`) can be set too.
+  A hardware write-blocker is still recommended.
+- **Formats**: E01 (EnCase 6 / EnCase 7), raw `.dd`, split raw `.001…`. Compression none / fast / best,
+  configurable segment size.
+  - **Ex01 is disabled**: libewf 20240506's experimental EWF2 writer produced an image whose data reads back
+    with a different SHA-256 (caught by the Imager's verification and confirmed with `ewfverify`).
+    Re-enable it only after a newer libewf passes `engine_test ... ex01`.
+- **Case details**: case number, evidence number, investigator, entity / person, description, case notes, and
+  **primary-copy HDD serial + model** (auto-detected from the destination drive, editable).
+- **Hashing**: MD5 + SHA-1 (stored inside the E01) and optional SHA-256, computed in parallel with writing.
+- **Bad sectors**: failed blocks are re-read sector by sector with retries; unreadable sectors are zero-filled,
+  logged, written to the E01 error table and listed in the report.
+- **Verification**: re-reads the finished image and compares MD5/SHA-1/SHA-256, the hashes stored in the E01,
+  and the E01 chunk checksums.
+- **Safety checks**: refuses to write onto the source disk, warns about free space, never overwrites existing files.
+- **Outputs** next to the image:
+  - `<name>.log`: UTC-timestamped audit log
+  - `<name>.case.json` (+ `.sha256`): full machine-readable case record (read by the Processor later)
+  - `<name>.report.pdf` / `.report.html`: acquisition report with a sign-off block
+
+#### Where case fields are stored
+
+The E01 header has fixed fields only. Mapping:
+
+| Imager field | E01 header | case.json |
+|---|---|---|
+| Case number | `case_number` | `case.caseNumber` |
+| Evidence number | `evidence_number` | `case.evidenceNumber` |
+| Investigator | `examiner_name` | `case.investigator` |
+| Description | `description` | `case.description` |
+| Entity / person, Primary-copy HDD serial/model, Notes | combined into `notes` (`Entity/Person: … \| Primary copy HDD S/N: … \| Notes: …`) | separate fields |
+| Source model / serial | `model` / `serial_number` | `source.*` |
+
+### Building
+
+#### Windows (MSYS2 / UCRT64)
+
+Requires [MSYS2](https://www.msys2.org/) at `C:\msys64`. The script installs the toolchain and Qt 6 from the MSYS2
+repositories, builds libewf from the pinned libyal release, builds the app and collects all DLLs into
+`imager\dist\windows`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File imager\scripts\build-windows.ps1
+```
+
+The exe requests administrator rights (UAC) because reading physical disks needs them.
+Configure with `-DDFIR_REQUIRE_ADMIN=OFF` for a development build that runs unelevated (image-file sources only).
+
+#### Linux
+
+```bash
+imager/scripts/build-linux.sh
+sudo -E imager/build/linux/dfir-imager
+```
+
+#### Options
+
+| CMake option | Default | Meaning |
+|---|---|---|
+| `DFIR_WITH_LIBEWF` | `ON` | `OFF` builds a raw-only Imager (no E01) |
+| `DFIR_REQUIRE_ADMIN` | `ON` | Windows: embed the `requireAdministrator` manifest |
+| `LIBEWF_ROOT` | – | libewf install prefix when pkg-config is unavailable (MSVC) |
+| `LIBEWF_VERSION` (env, build script) | `20240506` | libewf release tag to build |
+
+### Testing
+
+Configure with `-DDFIR_BUILD_TESTS=ON` to build:
+
+- `engine_test <source> <outdir> <e01|e01v7|ex01|raw|rawsplit> [segmentMiB]`: headless acquisition plus
+  verification of a file source. Exits 0 only if the image verifies.
+- `gui_snapshot <outdir>`: renders every wizard page to PNG without showing a window.
+
+Results so far (96 MiB sample: random / zeros / text, Windows 11, libewf 20240506):
+
+| Format | Engine verify | Cross-check |
+|---|---|---|
+| E01 (EnCase 6), 40 MiB segments | pass | `ewfverify` SUCCESS, SHA-256 = `sha256sum` of source; `ewfinfo` shows all case fields |
+| E01 (EnCase 7) | pass | – |
+| Raw single / split | pass | segment sizes 40+40+16 MiB |
+| Ex01 | **fail** (data mismatch) | `ewfverify` reads a different SHA-256 → libewf issue, format disabled |
+
+Not yet tested: a real physical disk as administrator/root, real bad sectors, cancel mid-acquisition, Linux build.
+
+### Roadmap (Imager)
+
+- HPA / DCO detection (ATA pass-through), NVMe namespace info
+- Per-segment hashes in the case record; hashing of a second copy for the working copy
+- Logical (L01) acquisition of folders
+- Command-line mode for scripted acquisitions
+- Skip-ahead for large bad areas (ddrescue-style)
+- Signed installers (MSI / AppImage)

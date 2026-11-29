@@ -1,0 +1,8 @@
+<!DOCTYPE RCC><RCC version="1.0">
+<qresource prefix="/style">
+    <file alias="dark.qss">dark.qss</file>
+    <file alias="check.png">check.png</file>
+    <file alias="arrow-down.png">arrow-down.png</file>
+    <file alias="arrow-up.png">arrow-up.png</file>
+</qresource>
+</RCC>
