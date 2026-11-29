@@ -1,0 +1,70 @@
+"""Application state shared by all pages."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QSettings, Signal
+
+from ..core.case import Case
+from ..core.evidence import EvidenceSource
+from ..core.eztools import ToolSet
+
+
+class AppState(QObject):
+    caseChanged = Signal()       # a case was opened / closed
+    dataChanged = Signal()       # processing or a scan added data
+    busyChanged = Signal(bool)   # a background task started / finished
+
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("DFIR-Suite", "DFIR Processor")
+        self.case: Case | None = None
+        self.source: EvidenceSource | None = None
+        self._busy = False
+        self.tools = ToolSet.discover(self.ez_folder)
+
+    # -- settings -------------------------------------------------------------
+    @property
+    def ez_folder(self) -> str:
+        return str(self.settings.value("eztools/folder", "") or "")
+
+    @ez_folder.setter
+    def ez_folder(self, path: str) -> None:
+        self.settings.setValue("eztools/folder", path)
+        self.tools = ToolSet.discover(path)
+
+    @property
+    def rules_folder(self) -> str:
+        return str(self.settings.value("yara/rules", "") or "")
+
+    @rules_folder.setter
+    def rules_folder(self, path: str) -> None:
+        self.settings.setValue("yara/rules", path)
+
+    # -- case -------------------------------------------------------------------
+    def set_case(self, case: Case | None, source: EvidenceSource | None) -> None:
+        if self.source and self.source is not source:
+            self.source.close()
+        if self.case and self.case is not case:
+            self.case.close()
+        self.case, self.source = case, source
+        if case:
+            recent = [p for p in self.recent_cases() if p != str(case.root)]
+            self.settings.setValue("cases/recent", [str(case.root)] + recent[:7])
+        self.caseChanged.emit()
+
+    def recent_cases(self) -> list[str]:
+        v = self.settings.value("cases/recent", []) or []
+        if isinstance(v, str):
+            v = [v]
+        return [p for p in v if (Path(p) / "case.json").exists()]
+
+    # -- busy ---------------------------------------------------------------------
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def set_busy(self, b: bool) -> None:
+        self._busy = b
+        self.busyChanged.emit(b)

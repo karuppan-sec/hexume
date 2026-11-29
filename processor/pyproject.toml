@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dfir-processor"
+version = "0.1.0"
+description = "DFIR Suite Processor - artifact extraction, EZ tools processing and YARA scanning of forensic images"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "PySide6-Essentials>=6.6",   # QtCore/QtGui/QtWidgets only (smaller than full PySide6)
+    "dissect>=3.14",     # image access (E01, NTFS, VSS, BitLocker ...) - AGPL-3.0
+    "yara-x>=0.10",      # YARA scanning of user files
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+dfir-processor = "dfir_processor.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["dfir_processor*"]
+
+[tool.setuptools.package-data]
+dfir_processor = ["gui/assets/*"]

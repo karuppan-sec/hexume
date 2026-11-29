@@ -4,8 +4,8 @@ Two tools that make acquisition and processing of evidence easier:
 
 | Tool | Status | What it does |
 |---|---|---|
-| **Imager** (`imager/`) | MVP in progress | Forensic disk acquisition to **E01** / Ex01 / raw on Windows and Linux, with case details, primary-copy HDD serial, hashing, verification and reports. |
-| **Processor** | planned | Opens images, extracts Windows artifacts (Eric Zimmerman tools), YARA-scans user files, read-only/no-execute mount. |
+| **Imager** (`imager/`) | v0.1 | Forensic disk acquisition to **E01** / raw on Windows and Linux, with case details, primary-copy HDD serial, hashing, verification, live sector map and reports. |
+| **Processor** (`processor/`) | v0.1 | Opens images or triage folders, extracts Windows artifacts and parses them with Eric Zimmerman's tools, YARA-scans user files, review UI. Read-only/no-execute mount: planned. |
 
 Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor.
 
@@ -130,3 +130,67 @@ so far), cancel mid-acquisition, Linux build.
 - Command-line mode for scripted acquisitions
 - Skip-ahead for large bad areas (ddrescue-style)
 - Signed installers (MSI / AppImage)
+
+---
+
+## Processor
+
+Python 3.12 + PySide6, minimal light (Apple-style) interface.
+
+### What it does
+
+1. **New Case**: choose an E01/raw/VMDK/VHDX image (opened through
+   [dissect](https://github.com/fox-it/dissect), AGPL-3.0) or a triage folder (e.g. KAPE output). If the Imager's
+   `<name>.case.json` sits next to the image, case details and acquisition hashes are filled in automatically.
+   The evidence is only ever opened read-only.
+2. **Forensic-artifact bucket**: artifact files are copied out of the evidence into `<case>/extracted/` with the
+   original hierarchy, SHA-256 hashed and logged with their timestamps (`extracted_files` in `case.db`), then parsed
+   by EZ tools. Each output CSV becomes a table in `case.db`. Paths in the results are shown as evidence paths
+   (`C:\Users\...`), not working-copy paths.
+
+   | Category | Modules (EZ tool) |
+   |---|---|
+   | File system | $MFT, USN journal (MFTECmd) |
+   | Execution | Prefetch (PECmd), Amcache (AmcacheParser), ShimCache (AppCompatCacheParser), RecentFileCache, SRUM (SrumECmd) |
+   | Registry | RECmd with the Kroll batch file |
+   | User activity | ShellBags (SBECmd), LNK (LECmd), jump lists (JLECmd), Timeline (WxTCmd), Recycle Bin (RBCmd) |
+   | Event logs | EvtxECmd with its maps |
+   | Browsers | SQLECmd (hunt mode) |
+3. **User-files bucket**: YARA-X scan with a folder of the investigator's own rules. Files are read from the evidence
+   into memory (size limit configurable); nothing is extracted or executed. Rule files that fail to compile are
+   skipped and listed.
+4. **Review**: tables grouped by category, instant search, lazy paging (large $MFT / event-log tables stay
+   responsive), row inspector, CSV export. YARA matches with rule, path, SHA-256 and match offsets.
+
+Case folder layout: `case.json`, `case.db` (SQLite), `extracted/`, `ez_output/<module>/`, `logs/`.
+
+### Setup
+
+```powershell
+cd processor
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m dfir_processor
+```
+
+EZ tools are not bundled. Download them with `Get-ZimmermanTools.ps1` from
+[ericzimmerman.github.io](https://ericzimmerman.github.io) and select the folder under **Settings**:
+
+- `-NetVersion 4`: runs on the .NET Framework built into Windows. AmcacheParser, SQLECmd and WxTCmd have no
+  .NET 4 build.
+- `-NetVersion 10`: all tools, needs the .NET 10 runtime.
+
+### Tests
+
+```powershell
+cd processor
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+Tested so far (Windows 11): core tests (paths, user discovery, extraction + hashing, CSV import, path mapping);
+a synthetic triage folder with genuine LNK files parsed by LECmd 2026.11 (3 records, evidence paths); YARA-X scan
+finding both planted test markers and skipping a broken rule file; all pages rendered off-screen; dissect failing
+cleanly on an image without a filesystem.
+
+**Not yet tested: a real Windows E01** (dissect volume/NTFS access, $MFT/$J extraction, the other EZ modules on
+genuine registry, Prefetch and event-log files).
