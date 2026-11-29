@@ -24,6 +24,8 @@ CONTROL = "#f2f2f7"
 SUCCESS = "#34c759"
 WARNING = "#ff9f0a"
 DANGER = "#ff3b30"
+FIND_CELL = "#ffefa6"      # search: background of a cell that contains the search text
+FIND_MATCH = "#ffd60a"     # search: the matched characters themselves (Apple find highlight)
 
 
 def ui_font_family() -> str:

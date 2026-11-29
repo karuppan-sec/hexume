@@ -47,6 +47,15 @@ CREATE TABLE IF NOT EXISTS artifact_tables (
     row_count INTEGER,
     columns TEXT            -- JSON list
 );
+CREATE TABLE IF NOT EXISTS artifact_groups (
+    table_name TEXT,        -- artifact table split into views, e.g. evtx__eventlogs
+    column_name TEXT,       -- column the views filter on, e.g. "Channel"
+    value TEXT,             -- e.g. "Microsoft-Windows-PowerShell/Operational"
+    title TEXT,             -- human readable, e.g. "PowerShell (Operational)"
+    row_count INTEGER,
+    sort_key INTEGER,       -- display order within the table's group
+    PRIMARY KEY (table_name, value)
+);
 CREATE TABLE IF NOT EXISTS yara_hits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     rule TEXT, namespace TEXT, tags TEXT, meta TEXT,
@@ -193,6 +202,16 @@ class Case:
             d = dict(zip(keys, r))
             d["columns"] = json.loads(d["columns"] or "[]")
             out.append(d)
+        return out
+
+    def artifact_groups(self) -> dict[str, list[dict]]:
+        """Views of split tables (e.g. one per event log), by table name, in display order."""
+        rows = self.execute("SELECT table_name, column_name, value, title, row_count FROM artifact_groups "
+                            "ORDER BY table_name, sort_key, row_count DESC, title").fetchall()
+        out: dict[str, list[dict]] = {}
+        for t, col, val, title, n in rows:
+            out.setdefault(t, []).append({"table_name": t, "column": col, "value": val, "title": title,
+                                          "row_count": n})
         return out
 
     def log(self, message: str) -> None:

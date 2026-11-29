@@ -22,14 +22,17 @@ class SqliteTableModel(QAbstractTableModel):
         self.table = ""
         self.columns: list[str] = []
         self.filter_text = ""
+        self.base_filter: tuple[str, str] | None = None     # (column, value): one view, e.g. one event log
         self.sort_col = -1
         self.sort_desc = False
         self.total = 0
         self._pages: dict[int, list[tuple]] = {}
 
-    def set_table(self, table: str, columns: list[str]) -> None:
+    def set_table(self, table: str, columns: list[str], base_filter: tuple[str, str] | None = None) -> None:
         self.beginResetModel()
         self.table, self.columns = table, columns
+        self.base_filter = base_filter if base_filter and base_filter[0] in columns else None
+        self.filter_text = ""
         self.sort_col, self.sort_desc = -1, False
         self._reload()
         self.endResetModel()
@@ -48,10 +51,23 @@ class SqliteTableModel(QAbstractTableModel):
 
     # -- SQL ---------------------------------------------------------------
     def _where(self) -> tuple[str, list]:
-        if not self.filter_text or not self.columns:
-            return "", []
-        cond = " OR ".join(f"{q(c)} LIKE ?1" for c in self.columns)
-        return f" WHERE ({cond})", [f"%{self.filter_text}%"]
+        conds, params = [], []
+        if self.base_filter:
+            col, val = self.base_filter
+            if val:
+                conds.append(f"{q(col)} = ?")
+                params.append(val)
+            else:
+                conds.append(f"({q(col)} IS NULL OR {q(col)} = '')")
+        if self.filter_text and self.columns:
+            n = len(params) + 1
+            conds.append("(" + " OR ".join(f"{q(c)} LIKE ?{n}" for c in self.columns) + ")")
+            params.append(f"%{self.filter_text}%")
+        return (" WHERE " + " AND ".join(conds), params) if conds else ("", [])
+
+    def matches(self, value) -> bool:
+        """True when a cell contains the search text (same rule as SQL LIKE: case-insensitive)."""
+        return bool(self.filter_text) and value is not None and self.filter_text.lower() in str(value).lower()
 
     def _reload(self) -> None:
         self._pages.clear()

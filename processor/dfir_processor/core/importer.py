@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from .case import Case
+from .eventlogs import build_groups, is_event_log_table
 from .eztools import MODULES_BY_KEY
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
@@ -24,7 +25,7 @@ TITLES = {
     "amcache_drivebinaries": "Amcache - drivers", "amcache_driverpackages": "Amcache - driver packages",
     "appcompatcache": "AppCompatCache", "recmd_batch_kroll_batch_output": "Registry (Kroll batch)",
     "lecmd_output": "LNK files", "automaticdestinations": "Jump lists - automatic",
-    "customdestinations": "Jump lists - custom", "eventlogs": "Event logs", "rbcmd_output": "Recycle Bin",
+    "customdestinations": "Jump lists - custom", "eventlogs": "All event logs", "rbcmd_output": "Recycle Bin",
     "activity": "Timeline - activity", "activity_packageids": "Timeline - package IDs",
 }
 
@@ -118,6 +119,8 @@ def import_csv(case: Case, module: str, csv_path: Path, category: str | None = N
                 "VALUES (?,?,?,?,?,?,?)",
                 (table, mod.tool if mod else module, category or (mod.category if mod else "Other"),
                  _title(module, csv_path), str(csv_path.relative_to(case.root)), rows, json.dumps(cols)))
+    if is_event_log_table(module, cols):          # one view per log (Security, System, PowerShell, ...)
+        build_groups(case, table)
     return table, rows
 
 
