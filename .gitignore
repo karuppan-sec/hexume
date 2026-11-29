@@ -13,3 +13,5 @@ processor/.venv/
 __pycache__/
 *.egg-info/
 processor/third_party/
+processor/build/
+processor/dist/

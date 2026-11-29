@@ -180,6 +180,22 @@ EZ tools are not bundled. Download them with `Get-ZimmermanTools.ps1` from
   .NET 4 build.
 - `-NetVersion 10`: all tools, needs the .NET 10 runtime.
 
+### Packaging (Windows exe)
+
+```powershell
+cd processor
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+```
+
+Produces `dist\dfir-processor\dfir-processor.exe` (one-folder build, no Python needed on the target). The script
+first generates dissect's static plugin list (`dissect.target.plugins._pluginlist`), which frozen builds need, and
+removes it again afterwards. Check any build or install with:
+
+```powershell
+dfir-processor.exe --self-test report.json [--evidence image.E01]
+```
+
 ### Tests
 
 ```powershell

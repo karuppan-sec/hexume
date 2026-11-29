@@ -1,0 +1,32 @@
+DFIR Processor 0.1.0 - third-party components
+=============================================
+
+This package bundles the following components. Each remains under its own
+license. Source code is available from each project (PyPI / GitHub).
+
+Component                         License
+--------------------------------  -------------------------------------------
+dissect (Fox-IT / NCC Group):     AGPL-3.0
+  dissect.target, .ntfs, .evidence,  https://github.com/fox-it/dissect
+  .regf, .volume, ... and flow.record
+  IMPORTANT: AGPL-3.0 requires that anyone who receives this program can
+  obtain its complete corresponding source code (DFIR Suite + dissect).
+Qt 6 / PySide6 / Shiboken6        LGPL-3.0   https://www.qt.io/licensing
+yara-x (VirusTotal)               BSD-3-Clause
+Python 3.12 runtime               PSF License
+pycryptodome                      BSD-2-Clause / Public Domain
+asn1crypto                        MIT
+msgpack                           Apache-2.0
+ruamel.yaml                       MIT
+structlog                         MIT / Apache-2.0
+psutil                            BSD-3-Clause
+defusedxml                        PSF License
+colorama                          BSD-3-Clause
+backports.zstd / Zstandard        BSD-3-Clause
+tzdata                            Apache-2.0
+Pygments                          BSD-2-Clause
+fusepy                            ISC
+
+Not included: Eric Zimmerman's tools. Download them separately from
+https://ericzimmerman.github.io (Get-ZimmermanTools.ps1); they are used under
+their own terms.
