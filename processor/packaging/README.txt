@@ -1,4 +1,4 @@
-DFIR Processor 0.2.0 for Windows (x64)
+DFIR Processor 0.2.1 for Windows (x64)
 ======================================
 
 Run dfir-processor.exe. Keep all files of this folder together.
@@ -48,10 +48,11 @@ Logs (for troubleshooting)
 Check an installation (writes a JSON report):
     dfir-processor.exe --self-test report.json [--evidence image.E01]
 
-Known limits in 0.2.0
-- Not yet validated end to end on a real Windows E01 (tested on triage
-  folders and collections with genuine LNK files, YARA test rules, and
-  dissect itself). The VM launch was tested with a small E01 without an
+Known limits in 0.2.1
+- Not yet validated end to end on an E01 of a Windows system disk. Tested
+  on a real 16 GB multi-segment E01 of a USB stick (FAT32, no Windows),
+  triage folders and collections with genuine LNK files, YARA test rules,
+  and dissect itself. The VM launch was tested with a small E01 without an
   operating system (VM created and started, isolated; no OS to boot).
 
 Third-party licenses: see THIRD-PARTY-NOTICES.txt (includes AGPL-3.0 and
