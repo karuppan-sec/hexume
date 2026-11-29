@@ -6,12 +6,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QGridLayout, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QFileDialog, QGridLayout, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
+from ..core import applog
 from ..core.eztools import TOOLS
 from ..core.vm import AimSetup
 from . import theme
-from .widgets import Card, PageHeader, hbox, label
+from .widgets import Card, PageHeader, Toggle, hbox, label
 
 
 class SettingsPage(QWidget):
@@ -59,12 +61,30 @@ class SettingsPage(QWidget):
         aim.add(hbox(aim_site, None))
         aim.add(self.aim_status)
         lay.addWidget(aim)
+
+        logs = Card("Logging")
+        logs.add(label("The Processor keeps a log of what it does and of every error, with full details, for "
+                       "troubleshooting. Each case also has its own log in its logs folder.", "secondary", wrap=True))
+        self.debug_toggle = Toggle(state.debug_logging)
+        logs.add(hbox(label("Detailed logging"), None, self.debug_toggle))
+        logs.add(label("Adds debug messages from the Processor and from dissect (image and file-system access). "
+                       "Turn it on to diagnose a problem; the log grows quickly.", "tertiary", wrap=True))
+        open_logs = QPushButton("Open Log Folder")
+        open_logs.setObjectName("link")
+        self.log_path = label(str(applog.log_file() or applog.log_dir()), "tertiary", selectable=True)
+        self.log_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # long path must not widen the page
+        self.log_path.setToolTip(self.log_path.text())
+        logs.add(self.log_path)
+        logs.add(hbox(open_logs, None))
+        lay.addWidget(logs)
         lay.addStretch()
         scroll.setWidget(inner)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
 
+        self.debug_toggle.toggled.connect(lambda on: setattr(self.state, "debug_logging", on))
+        open_logs.clicked.connect(self._open_logs)
         pick.clicked.connect(self._pick)
         self.folder.editingFinished.connect(self._apply)
         site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://ericzimmerman.github.io/")))
@@ -94,6 +114,11 @@ class SettingsPage(QWidget):
             self.aim_status.setText("<br>".join(parts))
         else:
             self.aim_status.setText(f"<span style='color:{theme.TERTIARY}'>○</span>&nbsp; aim_cli.exe not found")
+
+    def _open_logs(self):
+        d = applog.log_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
 
     def _pick(self):
         d = QFileDialog.getExistingDirectory(self, "Select EZ tools folder", self.folder.text())

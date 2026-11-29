@@ -215,6 +215,19 @@ Python 3.12 + PySide6, minimal light (Apple-style) interface.
 
 Case folder layout: `case.json`, `case.db` (SQLite), `extracted/`, `ez_output/<module>/`, `logs/`, `vm/`.
 
+**Evidence without Windows** (USB sticks, data disks, installer media): dissect finds no operating system and mounts
+the file systems without drive letters; the Processor then shows them as `D:`, `E:`, … in on-disk order (noted under
+Warnings on the Overview), and the YARA "User files" scope scans whole drives.
+
+**E01 segments** are found by the Processor itself, not by dissect's glob (which on Windows also matches the Imager's
+`<name>.log` next to the image): only files with an EWF signature count, ordered by the segment number in their
+header; missing or duplicate segments are reported by number.
+
+**Logging**: `%LOCALAPPDATA%\DFIR-Suite\DFIR Processor\logs\dfir-processor.log` (rotating, 5 × 5 MB) records every
+action and every error with its full traceback; everything written to a case's `logs/processor.log` is copied there
+too. **Settings → Logging → Detailed logging** (or `--debug`) adds debug output from the Processor and dissect. Error
+messages show the root cause, with the traceback and log location under *Show Details*.
+
 ### Setup
 
 ```powershell

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,12 +66,18 @@ def compile_rules(folder: Path) -> RuleSet:
 
 
 def default_scope(source: EvidenceSource) -> list[str]:
+    """User files of every profile; the whole of every drive when the evidence has no user profiles
+    (data disks, USB sticks, installer media)."""
     roots = []
-    for _user, home in source.users():
+    users = source.users()
+    for _user, home in users:
         for sub in USER_FILE_FOLDERS:
             p = f"{home}/{sub}"
             if source.is_dir(p):
                 roots.append(p)
+    if not users:
+        roots = [f"{d}/" for d in source.info.drives]
+        logging.getLogger("dfir.yara").info("No user profiles in the evidence - scanning whole drives: %s", roots)
     return roots
 
 

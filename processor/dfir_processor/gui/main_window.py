@@ -24,6 +24,16 @@ from .state import AppState
 from .widgets import glyph_icon, label
 from .workers import Task
 
+def show_error(parent, title: str, text: str, reason: str, trace: str = "") -> None:
+    """Error message with the reason, and the full traceback + log location under "Show Details"."""
+    from ..core import applog
+    box = QMessageBox(QMessageBox.Critical, title, text, QMessageBox.Ok, parent)
+    box.setInformativeText(reason)
+    where = applog.log_file() or applog.log_dir()
+    box.setDetailedText(((trace.strip() + "\n\n") if trace else "") + f"Log file: {where}")
+    box.exec()
+
+
 NAV = [("overview", "Overview"), ("process", "Process"), ("artifacts", "Artifacts"), ("yara", "YARA"),
        ("mount", "Mount"), ("vm", "Virtual Machine"), ("settings", "Settings")]
 
@@ -180,7 +190,9 @@ class MainWindow(QMainWindow):
 
         def fail(err):
             self.unsetCursor()
-            QMessageBox.critical(self, "Could not open evidence", err)
+            case.log(f"Could not open evidence {image}: {err}")
+            show_error(self, "Could not open evidence", f"The evidence could not be opened:\n{image}", err,
+                       self._open_task.trace)
             self.state.set_case(case, None)
 
         self._open_task.succeeded.connect(ok)

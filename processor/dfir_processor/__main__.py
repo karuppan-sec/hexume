@@ -6,15 +6,31 @@
     dfir-processor --mount EVIDENCE DRIVE [--label NAME] [--status FILE]
                                          read-only, no-execute mount (needs WinFsp);
                                          runs until the process is stopped
+    --debug                              detailed logging for this run (also: Settings > Logging)
+
+Log files: %LOCALAPPDATA%/DFIR-Suite/DFIR Processor/logs/
 """
 
 import sys
 
 
+def _debug_setting(args: list[str]) -> bool:
+    if "--debug" in args:
+        return True
+    try:
+        from PySide6.QtCore import QSettings
+        return QSettings("DFIR-Suite", "DFIR Processor").value("log/debug", False) in (True, "true", "1", 1)
+    except Exception:
+        return False
+
+
 def main() -> int:
     args = sys.argv[1:]
     if args and args[0] == "--self-test":
+        from .core import applog
         from .selftest import run
+
+        applog.setup("dfir-processor-selftest", debug=_debug_setting(args))
 
         def opt(name):
             return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
@@ -29,6 +45,10 @@ def main() -> int:
             return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
 
         return run_mount(args[1], args[2], label=opt2("--label") or "Evidence", status_file=opt2("--status"))
+
+    from .core import applog
+
+    applog.setup("dfir-processor", debug=_debug_setting(args))
 
     from PySide6.QtWidgets import QApplication
 

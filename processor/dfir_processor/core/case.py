@@ -13,6 +13,7 @@ The evidence image itself is never modified; it is only ever opened read-only.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -195,6 +196,7 @@ class Case:
         return out
 
     def log(self, message: str) -> None:
+        logging.getLogger("dfir.case").info("[%s] %s", self.root.name, message)    # app log copy
         with self._lock:
             with open(self.logs / "processor.log", "a", encoding="utf-8") as f:
                 f.write(f"{utc_now()}  {message}\n")

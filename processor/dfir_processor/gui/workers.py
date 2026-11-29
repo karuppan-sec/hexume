@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import traceback
 from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
+
+from ..core.applog import describe
+
+log = logging.getLogger("dfir.task")
 
 
 class Task(QThread):
@@ -20,16 +25,21 @@ class Task(QThread):
         super().__init__(parent)
         self._fn = fn
         self.stopper: Callable[[], None] | None = None
+        self.trace = ""                   # full traceback of a failure, for "Show Details"
 
     def report(self, message: str, done: int, total: int) -> None:
         self.progress.emit(message, done, total)
 
     def run(self) -> None:
+        import threading
+        name = getattr(self._fn, "__qualname__", "task").replace(".<locals>.<lambda>", "").split(".")[-1]
+        threading.current_thread().name = f"task:{name}"      # readable thread names in the log
         try:
             self.succeeded.emit(self._fn(self))
-        except Exception as e:  # surfaced to the user, full trace in the log
-            traceback.print_exc()
-            self.failed.emit(f"{type(e).__name__}: {e}")
+        except Exception as e:  # surfaced to the user (with the root cause); full traceback in the log
+            self.trace = traceback.format_exc()
+            log.error("Task %s failed: %s", getattr(self._fn, "__qualname__", "?"), describe(e), exc_info=True)
+            self.failed.emit(describe(e))
 
     def stop(self) -> None:
         if self.stopper:

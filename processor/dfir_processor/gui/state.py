@@ -43,6 +43,16 @@ class AppState(QObject):
         self.settings.setValue("yara/rules", path)
 
     @property
+    def debug_logging(self) -> bool:
+        return self.settings.value("log/debug", False) in (True, "true", "1", 1)
+
+    @debug_logging.setter
+    def debug_logging(self, on: bool) -> None:
+        from ..core import applog
+        self.settings.setValue("log/debug", bool(on))
+        applog.set_debug(bool(on))
+
+    @property
     def aim_folder(self) -> str:
         return str(self.settings.value("aim/folder", "") or "")
 

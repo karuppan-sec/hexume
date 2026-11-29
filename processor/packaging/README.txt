@@ -37,6 +37,14 @@ Virtual Machine (boot the image in Hyper-V)
   first launch also installs the Arsenal Image Mounter driver. Signing in
   needs a password of an account on the imaged system.
 
+Logs (for troubleshooting)
+  %LOCALAPPDATA%\DFIR-Suite\DFIR Processor\logs\dfir-processor.log
+  Every action and every error with full details. Settings > Logging has
+  "Detailed logging" (adds debug messages from dissect) and "Open Log
+  Folder". Error messages have "Show Details" with the full error. Start
+  with --debug for detailed logging of a single run. Each case also keeps
+  its own log in <case>\logs\processor.log.
+
 Check an installation (writes a JSON report):
     dfir-processor.exe --self-test report.json [--evidence image.E01]
 

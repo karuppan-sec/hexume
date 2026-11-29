@@ -11,12 +11,63 @@ Backends
 from __future__ import annotations
 
 import fnmatch
+import logging
 import os
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Iterator
+
+log = logging.getLogger("dfir.evidence")
+
+# EWF (E01 / L01 / SMART s01) segment header: 8-byte signature, 1 byte, uint16 segment number
+EWF1_SIGNATURES = (b"EVF\x09\x0d\x0a\xff\x00", b"LVF\x09\x0d\x0a\xff\x00")
+
+
+class EvidenceError(Exception):
+    """Evidence could not be opened; the message is meant for the user."""
+
+
+def ewf_segments(first: Path) -> list[Path]:
+    """All segments of an E01/L01/s01 image, in order, checked.
+
+    dissect globs '<name>.[E-Z]??', which on Windows (case-insensitive) also
+    matches files such as '<name>.log' next to the image and then fails on
+    them. Here only files with an EWF signature count, and they are ordered by
+    the segment number stored in each header, so gaps and duplicates are found.
+    Returns [] when `first` is not an EWF1 first segment.
+    """
+    first = Path(first)
+    if not re.fullmatch(r"\.[EeLs]01", first.suffix):
+        return []
+    found: dict[int, Path] = {}
+    prefix = first.stem.lower() + "."
+    for p in first.parent.iterdir():
+        if not (p.name.lower().startswith(prefix) and len(p.name) == len(prefix) + 3) or not p.is_file():
+            continue
+        try:
+            with open(p, "rb") as f:
+                head = f.read(13)
+        except OSError:
+            continue
+        if head[:8] not in EWF1_SIGNATURES:
+            if p.suffix[1:2].upper() == first.suffix[1:2].upper() and p.suffix[2:].isdigit():
+                log.warning("%s looks like a segment but has no EWF signature - ignored", p.name)
+            continue
+        number = int.from_bytes(head[9:11], "little")
+        if number in found:
+            raise EvidenceError(f"Two files claim to be segment {number}: {found[number].name} and {p.name}")
+        found[number] = p
+    if not found:
+        raise EvidenceError(f"{first.name} is not an EWF (E01) file - it has no EWF signature")
+    numbers = sorted(found)
+    missing = [n for n in range(1, numbers[-1] + 1) if n not in found]
+    if missing:
+        raise EvidenceError("Segment(s) missing from the image: " + ", ".join(str(n) for n in missing[:10]) +
+                            f" (found {len(found)} of {numbers[-1]})")
+    return [found[n] for n in numbers]
 
 
 @dataclass
@@ -281,7 +332,15 @@ class DissectSource(EvidenceSource):
         except ImportError as e:  # pragma: no cover - depends on install
             raise RuntimeError("dissect is not installed (pip install dissect)") from e
         self.image = Path(image)
-        self.target = Target.open(str(self.image))
+        self._fhs: list[BinaryIO] = []
+        segments = ewf_segments(self.image)
+        if segments:
+            log.info("EWF image %s: %d segment(s): %s", self.image, len(segments),
+                     ", ".join(p.name for p in segments))
+            self.target = self._open_ewf(Target, segments)
+        else:
+            log.info("Opening %s with dissect's loader detection", self.image)
+            self.target = Target.open(str(self.image))
         t = self.target
         info = EvidenceInfo(kind="image", path=str(self.image))
         for attr, key in (("os", "os"), ("hostname", "hostname"), ("version", "os_version")):
@@ -289,10 +348,24 @@ class DissectSource(EvidenceSource):
                 setattr(info, key, str(getattr(t, attr) or ""))
             except Exception as e:  # plugin may be unavailable for this OS
                 info.warnings.append(f"{attr}: {e}")
+        if info.os == "default":          # dissect's fallback when it recognises no operating system
+            info.os = "none detected"
         mounts = getattr(t.fs, "mounts", {}) or {}
         self._mounts = {k.lower(): v for k, v in mounts.items()}
         info.drives = sorted(k.upper() for k in self._mounts if len(k) == 2 and k.endswith(":"))
         info.system_drive = "C:" if "c:" in self._mounts or "sysvol" in self._mounts else (info.drives[0] if info.drives else "C:")
+        # No Windows installation (data disk, USB stick, installer media, non-Windows OS): dissect mounts the
+        # file systems without drive letters. Give them letters in on-disk order from D: so they can be
+        # browsed, scanned and mounted like any other evidence. C: is left out so no system drive is implied.
+        self._letter_fs: dict[str, object] = {}
+        if not info.drives:
+            for i, fs in enumerate(list(getattr(t, "filesystems", []))[:23]):
+                self._letter_fs[f"{chr(ord('D') + i)}:".lower()] = fs
+            if self._letter_fs:
+                info.drives = sorted(k.upper() for k in self._letter_fs)
+                info.system_drive = info.drives[0]
+                info.warnings.append("No Windows installation found; volumes are shown as "
+                                     f"{', '.join(info.drives)} in on-disk order (letters assigned by the Processor)")
         try:
             for v in t.volumes:
                 info.volumes.append({
@@ -303,10 +376,42 @@ class DissectSource(EvidenceSource):
         except Exception as e:
             info.warnings.append(f"volumes: {e}")
         self.info = info
+        log.info("Evidence opened: os=%s hostname=%s drives=%s volumes=%s filesystems=%s warnings=%s",
+                 info.os, info.hostname, info.drives, info.volumes,
+                 [type(f).__name__ for f in getattr(t, "filesystems", [])], info.warnings)
+
+    def _open_ewf(self, Target, segments: list[Path]):
+        """Open the checked segment list (not dissect's own glob)."""
+        from dissect.target.containers.ewf import EwfContainer
+        from dissect.target.loaders.raw import RawLoader
+
+        fhs = self._fhs
+
+        class SegmentsLoader(RawLoader):
+            def map(self, target):
+                target.disks.add(EwfContainer(fhs))
+
+        for p in segments:
+            fhs.append(open(p, "rb"))        # read-only
+        try:
+            return Target._load(str(self.image), SegmentsLoader(self.image))
+        except Exception:
+            self._close_fhs()
+            raise
+
+    def _close_fhs(self) -> None:
+        for f in self._fhs:
+            try:
+                f.close()
+            except OSError:
+                pass
+        self._fhs.clear()
 
     def _tpath(self, path: str):
         drive, rest = split_drive(path)
         drive = (drive or self.info.system_drive).lower()
+        if drive in self._letter_fs:
+            return self._letter_fs[drive].path("/" + rest)
         if drive == self.info.system_drive.lower() and "sysvol" in self._mounts:
             root = "sysvol"
         else:
@@ -352,7 +457,8 @@ class DissectSource(EvidenceSource):
                          getattr(st, "st_ctime", 0), getattr(st, "st_birthtime", 0))
 
     def _ntfs(self):
-        fs = self._mounts.get("sysvol") or self._mounts.get(self.info.system_drive.lower())
+        d = self.info.system_drive.lower()
+        fs = self._mounts.get("sysvol") or self._mounts.get(d) or self._letter_fs.get(d)
         return getattr(fs, "ntfs", None)
 
     def open_special(self, name: str) -> BinaryIO | None:
@@ -385,6 +491,7 @@ class DissectSource(EvidenceSource):
             self.target.close()
         except Exception:
             pass
+        self._close_fhs()
 
 
 # =============================================================================
@@ -543,5 +650,5 @@ def copy_stream(src: BinaryIO, dest: Path, skip_leading_zeros: bool = False, chu
     return n
 
 
-__all__ = ["EvidenceSource", "DirectorySource", "DissectSource", "ZipSource", "EvidenceInfo", "FileStat", "open_evidence",
+__all__ = ["EvidenceSource", "EvidenceError", "ewf_segments", "DirectorySource", "DissectSource", "ZipSource", "EvidenceInfo", "FileStat", "open_evidence",
            "copy_stream", "split_drive"]
