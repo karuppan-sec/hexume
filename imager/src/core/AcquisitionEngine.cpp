@@ -56,31 +56,11 @@ bool isFatalDeviceError(int code)
 #endif
 }
 
-qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
 } // namespace
 
-QStringList existingOutputFiles(const AcquisitionSettings &s)
-{
-    const QString base = QDir(s.destinationDir).filePath(s.baseName);
-    QStringList found;
-    const QStringList candidates = {
-        base + QLatin1Char('.') + imageFormatExtension(s.format),
-        base + QStringLiteral(".log"),
-        base + QStringLiteral(".case.json"),
-        base + QStringLiteral(".report.html"),
-        base + QStringLiteral(".report.pdf"),
-        base + QStringLiteral(".mapfile"),
-        base + QStringLiteral(".sectormap.png"),
-    };
-    for (const QString &c : candidates)
-        if (QFileInfo::exists(c))
-            found << QDir::toNativeSeparators(c);
-    return found;
-}
-
 AcquisitionEngine::AcquisitionEngine(AcquisitionSettings settings, QObject *parent)
-    : QObject(parent), m_settings(std::move(settings))
+    : EngineBase(parent), m_settings(std::move(settings))
 {
 }
 
@@ -88,26 +68,6 @@ void AcquisitionEngine::setPhase(Phase p, const QString &label)
 {
     m_log.write(QStringLiteral("== %1").arg(label));
     emit phaseChanged(int(p), label);
-}
-
-void AcquisitionEngine::emitProgress(quint64 done, quint64 total, bool force)
-{
-    const qint64 t = nowMs();
-    if (!force && t - m_lastEmitMs < 250)
-        return;
-    if (m_windowStartMs == 0 || done < m_windowStartBytes) {
-        m_windowStartMs = t;
-        m_windowStartBytes = done;
-    }
-    const qint64 dt = t - m_windowStartMs;
-    if (dt >= 1000) {
-        const double inst = double(done - m_windowStartBytes) * 1000.0 / double(dt);
-        m_speed = m_speed <= 0 ? inst : 0.7 * m_speed + 0.3 * inst;   // smoothed
-        m_windowStartMs = t;
-        m_windowStartBytes = done;
-    }
-    m_lastEmitMs = t;
-    emit progress(done, total, m_speed);
 }
 
 void AcquisitionEngine::run()
@@ -328,7 +288,7 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
     MultiHasher hasher(s.sha256);
     quint64 written = 0;
     QString writeError;
-    m_windowStartMs = 0;
+    resetSpeed();
     emitProgress(0, size, true);
     while (true) {
         Filled f{};
@@ -416,7 +376,7 @@ void AcquisitionEngine::verify(AcquisitionResult &res, const QString &firstSegme
     setPhase(Verifying, tr("Verifying image"));
     res.verifyPerformed = true;
     res.verifyStarted = QDateTime::currentDateTimeUtc();
-    m_windowStartMs = 0;
+    resetSpeed();
     const VerifyOutcome v = ImageVerifier::verify(firstSegment, m_settings.format, m_settings.sha256, m_cancel,
                                                   [this](quint64 d, quint64 t) {
                                                       if (auto m = sectorMap())

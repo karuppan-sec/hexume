@@ -1,8 +1,10 @@
 #include "ReportGenerator.h"
 
+#include "ArtifactTargets.h"
 #include "CaseRecord.h"
 #include "Version.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -85,7 +87,8 @@ QString ReportGenerator::html(const AcquisitionSettings &s, const AcquisitionRes
         "</style></head><body>")
              .arg(c.evidenceNumber.toHtmlEscaped());
 
-    h += QStringLiteral("<h1>Forensic Acquisition Report</h1>");
+    const bool collection = isCollectionMode(s.mode);
+    h += QStringLiteral("<h1>%1</h1>").arg(collection ? QStringLiteral("Forensic Collection Report") : QStringLiteral("Forensic Acquisition Report"));
     h += QStringLiteral("<div class='sub'>%1 %2 &middot; generated %3</div>")
              .arg(QStringLiteral(DFIR_APP_NAME), QStringLiteral(DFIR_VERSION_STRING), utc(QDateTime::currentDateTimeUtc()));
     h += QStringLiteral("<div class='status %1'>%2</div>").arg(statusClass, status.toHtmlEscaped());
@@ -101,6 +104,45 @@ QString ReportGenerator::html(const AcquisitionSettings &s, const AcquisitionRes
     if (!c.notes.isEmpty())
         h += QStringLiteral("<h2>Case notes</h2><div class='notes'>%1</div>").arg(c.notes.toHtmlEscaped());
 
+    if (collection) {
+        QString srcRows = row(QStringLiteral("Mode"), esc(modeName(s.mode)));
+        if (s.mode == AcquisitionMode::Logical) {
+            QStringList items;
+            for (const QString &i : s.logicalItems)
+                items << QDir::toNativeSeparators(i).toHtmlEscaped();
+            srcRows += row(QStringLiteral("Selected items"), QStringLiteral("<span class='mono'>%1</span>").arg(items.join(QStringLiteral("<br>"))));
+        } else {
+            srcRows += row(QStringLiteral("Windows volume"), mono(QDir::toNativeSeparators(s.artifactRoot)));
+            QStringList t;
+            for (const QString &k : s.artifactTargets)
+                if (const ArtifactTarget *a = findArtifactTarget(k))
+                    t << a->title;
+            srcRows += row(QStringLiteral("Artifact sets"), esc(t.join(QStringLiteral(", "))));
+        }
+        srcRows += row(QStringLiteral("Read method"), esc(s.rawNtfs ? QStringLiteral("Raw NTFS where possible (no file locks, no access-time changes), file API otherwise")
+                                                                   : QStringLiteral("File API")));
+        h += section(QStringLiteral("Source"), srcRows);
+        h += section(QStringLiteral("Container"),
+                     row(QStringLiteral("Format"), esc(QStringLiteral("ZIP64, uncompressed, NTFS timestamps per file")))
+                         + row(QStringLiteral("Container"), mono(QFileInfo(r.containerPath).fileName()))
+                         + row(QStringLiteral("Manifest"), mono(QFileInfo(r.manifestPath).fileName() + QStringLiteral("  (also inside the container)")))
+                         + row(QStringLiteral("Location"), mono(s.destinationDir)));
+        const qint64 cs = r.started.isValid() && r.finished.isValid() ? r.started.secsTo(r.finished) : -1;
+        h += section(QStringLiteral("Collection"),
+                     row(QStringLiteral("Started"), utc(r.started)) + row(QStringLiteral("Finished"), utc(r.finished))
+                         + row(QStringLiteral("Duration"), esc(formatDuration(cs)))
+                         + row(QStringLiteral("Files collected"), esc(QStringLiteral("%1  (%2 via raw NTFS)").arg(r.filesCollected).arg(r.filesRaw)))
+                         + row(QStringLiteral("Data collected"), esc(QStringLiteral("%1 bytes (%2)").arg(r.bytesAcquired).arg(formatBytes(r.bytesAcquired))))
+                         + row(QStringLiteral("Files skipped"), esc(QString::number(r.filesFailed))));
+        if (!r.failedItems.isEmpty()) {
+            QString li;
+            for (const QString &f : r.failedItems.mid(0, 200))
+                li += QStringLiteral("<li class='mono'>%1</li>").arg(f.toHtmlEscaped());
+            if (r.failedItems.size() > 200)
+                li += QStringLiteral("<li>... %1 more in the manifest</li>").arg(r.failedItems.size() - 200);
+            h += QStringLiteral("<h2>Skipped files</h2><ul>%1</ul>").arg(li);
+        }
+    } else {
     h += section(QStringLiteral("Source media"),
                  row(QStringLiteral("Device"), mono(d.path))
                      + row(QStringLiteral("Vendor / model"), esc(d.vendorModel()))
@@ -143,6 +185,7 @@ QString ReportGenerator::html(const AcquisitionSettings &s, const AcquisitionRes
                             "(<span class='mono'>%2</span>) for ddrescueview and similar tools.</p>")
                  .arg(img, QFileInfo(r.mapfilePath).fileName().toHtmlEscaped());
     }
+    }   // disk imaging
 
     QString hashRows;
     auto hashRow = [&](const QString &alg, const QString &acq, const QString &ver) {
@@ -156,7 +199,8 @@ QString ReportGenerator::html(const AcquisitionSettings &s, const AcquisitionRes
     hashRow(QStringLiteral("SHA-1"), r.acquisitionHashes.sha1, r.verifyHashes.sha1);
     if (!r.acquisitionHashes.sha256.isEmpty())
         hashRow(QStringLiteral("SHA-256"), r.acquisitionHashes.sha256, r.verifyHashes.sha256);
-    h += QStringLiteral("<h2>Hashes</h2><table class='grid'><tr><th>Algorithm</th><th>Acquisition</th><th>Verification</th><th>Result</th></tr>%1</table>")
+    h += QStringLiteral("<h2>%1</h2><table class='grid'>").arg(collection ? QStringLiteral("Container hashes") : QStringLiteral("Hashes"))
+       + QStringLiteral("<tr><th>Algorithm</th><th>Acquisition</th><th>Verification</th><th>Result</th></tr>%1</table>")
              .arg(hashRows);
     if (r.verifyPerformed)
         h += QStringLiteral("<p>%1<br>Verification: %2 &rarr; %3. Chunk checksum errors: %4.</p>")

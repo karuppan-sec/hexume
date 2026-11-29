@@ -1,8 +1,11 @@
 #include "MainWindow.h"
 
+#include "Theme.h"
 #include "core/AcquisitionEngine.h"
+#include "core/CollectionEngine.h"
 #include "core/DeviceEnumerator.h"
 #include "core/ImageWriter.h"
+#include "core/NtfsRawReader.h"
 #include "core/ReportGenerator.h"
 #include "core/SectorMap.h"
 #include "Version.h"
@@ -24,69 +27,64 @@ namespace dfir {
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
     setWindowTitle(QStringLiteral("%1 %2").arg(QStringLiteral(DFIR_APP_NAME), QStringLiteral(DFIR_VERSION_STRING)));
-    resize(1180, 780);
-    setMinimumSize(980, 660);
+    resize(1240, 820);
+    setMinimumSize(1000, 680);
 
     auto *central = new QWidget;
-    auto *root = new QVBoxLayout(central);
+    auto *root = new QHBoxLayout(central);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
-    root->addWidget(buildHeader());
+    root->addWidget(buildSidebar());
 
-    auto *body = new QHBoxLayout;
-    body->setContentsMargins(0, 0, 0, 0);
-    body->setSpacing(0);
-
-    // ---- Step navigator --------------------------------------------------
-    m_steps = new QListWidget;
-    m_steps->setObjectName(QStringLiteral("steps"));
-    m_steps->setFixedWidth(220);
-    m_steps->setFocusPolicy(Qt::NoFocus);
-    m_steps->setSelectionMode(QAbstractItemView::NoSelection);
-    body->addWidget(m_steps);
-
-    // ---- Page area -------------------------------------------------------
     auto *pageArea = new QWidget;
     pageArea->setObjectName(QStringLiteral("pageArea"));
     auto *pl = new QVBoxLayout(pageArea);
-    pl->setContentsMargins(28, 22, 28, 18);
+    pl->setContentsMargins(36, 30, 36, 22);
     pl->setSpacing(4);
+    m_titles = new QWidget;
+    auto *tl = new QVBoxLayout(m_titles);
+    tl->setContentsMargins(0, 0, 0, 14);
+    tl->setSpacing(2);
     m_pageTitle = new QLabel;
     m_pageTitle->setObjectName(QStringLiteral("pageTitle"));
     m_pageSubtitle = new QLabel;
     m_pageSubtitle->setObjectName(QStringLiteral("pageSubtitle"));
-    pl->addWidget(m_pageTitle);
-    pl->addWidget(m_pageSubtitle);
-    pl->addSpacing(12);
+    m_pageSubtitle->setWordWrap(true);
+    tl->addWidget(m_pageTitle);
+    tl->addWidget(m_pageSubtitle);
+    pl->addWidget(m_titles);
 
     m_stack = new QStackedWidget;
-    m_pages = {new SourcePage(&m_ctx), new DestinationPage(&m_ctx), new CasePage(&m_ctx), new ReviewPage(&m_ctx)};
+    m_start = new StartPage(&m_ctx);
+    m_disk = new SourcePage(&m_ctx);
+    m_logical = new LogicalSourcePage(&m_ctx);
+    m_artifacts = new ArtifactSourcePage(&m_ctx);
+    m_dest = new DestinationPage(&m_ctx);
+    m_case = new CasePage(&m_ctx);
+    m_review = new ReviewPage(&m_ctx);
     m_acquire = new AcquirePage(&m_ctx);
     m_finish = new FinishPage(&m_ctx);
-    m_pages << m_acquire << m_finish;
-    for (WizardPage *p : m_pages) {
-        m_stack->addWidget(p);
-        auto *item = new QListWidgetItem(QStringLiteral("%1   %2").arg(m_steps->count() + 1).arg(p->title()));
-        item->setFlags(Qt::ItemIsEnabled);
-        m_steps->addItem(item);
-    }
+    for (QWidget *w : std::initializer_list<QWidget *>{m_start, m_disk, m_logical, m_artifacts, m_dest, m_case, m_review,
+                                                        m_acquire, m_finish})
+        m_stack->addWidget(w);
     pl->addWidget(m_stack, 1);
 
-    auto *nav = new QHBoxLayout;
-    nav->setContentsMargins(0, 12, 0, 0);
+    m_nav = new QWidget;
+    auto *nav = new QHBoxLayout(m_nav);
+    nav->setContentsMargins(0, 14, 0, 0);
     m_back = new QPushButton(tr("Back"));
     m_back->setObjectName(QStringLiteral("secondary"));
-    m_next = new QPushButton(tr("Next"));
+    m_next = new QPushButton(tr("Continue"));
     m_next->setDefault(true);
     nav->addStretch();
     nav->addWidget(m_back);
     nav->addWidget(m_next);
-    pl->addLayout(nav);
+    pl->addWidget(m_nav);
 
-    body->addWidget(pageArea, 1);
-    root->addLayout(body, 1);
+    root->addWidget(pageArea, 1);
     setCentralWidget(central);
 
+    connect(m_start, &StartPage::modeChosen, this, &MainWindow::setMode);
     connect(m_next, &QPushButton::clicked, this, &MainWindow::next);
     connect(m_back, &QPushButton::clicked, this, &MainWindow::back);
     connect(m_acquire, &AcquirePage::cancelRequested, this, [this] {
@@ -94,8 +92,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
             m_engine->cancel();
     });
     connect(m_finish, &FinishPage::newAcquisition, this, &MainWindow::newAcquisition);
-
-    goTo(PSource);
+    showStart();
 }
 
 MainWindow::~MainWindow()
@@ -108,113 +105,181 @@ MainWindow::~MainWindow()
     }
 }
 
-QWidget *MainWindow::buildHeader()
+QWidget *MainWindow::buildSidebar()
 {
-    auto *header = new QWidget;
-    header->setObjectName(QStringLiteral("header"));
-    auto *hl = new QHBoxLayout(header);
-    hl->setContentsMargins(22, 12, 22, 12);
+    auto *side = new QWidget;
+    side->setObjectName(QStringLiteral("sidebar"));
+    side->setFixedWidth(236);
+    auto *l = new QVBoxLayout(side);
+    l->setContentsMargins(14, 24, 14, 16);
+    l->setSpacing(2);
+    auto *name = new QLabel(QStringLiteral(DFIR_APP_NAME));
+    name->setObjectName(QStringLiteral("appName"));
+    m_modeLabel = new QLabel(tr("Forensic acquisition"));
+    m_modeLabel->setObjectName(QStringLiteral("appCaption"));
+    l->addWidget(name);
+    l->addWidget(m_modeLabel);
+    l->addSpacing(16);
 
-    auto *logo = new QLabel(QStringLiteral("DF"));
-    logo->setObjectName(QStringLiteral("logo"));
-    logo->setAlignment(Qt::AlignCenter);
-    logo->setFixedSize(38, 38);
-    hl->addWidget(logo);
+    m_steps = new QListWidget;
+    m_steps->setObjectName(QStringLiteral("steps"));
+    m_steps->setFocusPolicy(Qt::NoFocus);
+    m_steps->setSelectionMode(QAbstractItemView::NoSelection);
+    l->addWidget(m_steps, 1);
 
-    auto *titles = new QVBoxLayout;
-    titles->setSpacing(0);
-    auto *t = new QLabel(QStringLiteral(DFIR_APP_NAME));
-    t->setObjectName(QStringLiteral("appTitle"));
-    auto *st = new QLabel(tr("Forensic disk acquisition  ·  E01 / raw"));
-    st->setObjectName(QStringLiteral("appSubtitle"));
-    titles->addWidget(t);
-    titles->addWidget(st);
-    hl->addLayout(titles);
-    hl->addStretch();
-
-    auto badge = [](const QString &text, const QString &level) {
-        auto *b = new QLabel(text);
-        b->setObjectName(QStringLiteral("badge"));
-        b->setProperty("level", level);
-        return b;
+    auto info = [&](const QString &text, bool warn) {
+        auto *lab = new QLabel(text);
+        lab->setObjectName(QStringLiteral("sideInfo"));
+        lab->setProperty("level", warn ? QStringLiteral("warn") : QString());
+        lab->setWordWrap(true);
+        l->addWidget(lab);
     };
     const bool elevated = DeviceEnumerator::isElevated();
 #ifdef Q_OS_WIN
-    hl->addWidget(badge(elevated ? tr("Administrator") : tr("Not elevated"), elevated ? QStringLiteral("good") : QStringLiteral("warn")));
+    info(elevated ? tr("● Administrator") : tr("● Not elevated"), !elevated);
 #else
-    hl->addWidget(badge(elevated ? tr("root") : tr("Not root"), elevated ? QStringLiteral("good") : QStringLiteral("warn")));
+    info(elevated ? tr("● root") : tr("● Not root"), !elevated);
 #endif
-    hl->addWidget(badge(ewfAvailable() ? QStringLiteral("libewf %1").arg(ewfVersion()) : tr("libewf missing - raw only"),
-                        ewfAvailable() ? QStringLiteral("info") : QStringLiteral("bad")));
-    return header;
+    info(ewfAvailable() ? QStringLiteral("libewf %1").arg(ewfVersion()) : tr("libewf missing - raw images only"), !ewfAvailable());
+    info(NtfsRawVolume::available() ? tr("Raw NTFS · libfsntfs %1").arg(NtfsRawVolume::version()) : tr("Raw NTFS unavailable"),
+         !NtfsRawVolume::available());
+    l->addSpacing(8);
+    m_themeBtn = new QPushButton;
+    m_themeBtn->setObjectName(QStringLiteral("link"));
+    m_themeBtn->setText(darkThemeEnabled() ? tr("Light appearance") : tr("Dark appearance"));
+    connect(m_themeBtn, &QPushButton::clicked, this, &MainWindow::toggleTheme);
+    l->addWidget(m_themeBtn, 0, Qt::AlignLeft);
+    return side;
+}
+
+void MainWindow::toggleTheme()
+{
+    setDarkThemeEnabled(!darkThemeEnabled());
+    applyTheme(*qApp);
+    m_themeBtn->setText(darkThemeEnabled() ? tr("Light appearance") : tr("Dark appearance"));
+    updateSteps();
+    if (m_index >= 0 && m_flow.value(m_index))
+        m_flow[m_index]->enterPage();     // re-render pages that paint theme colours
+}
+
+void MainWindow::showStart()
+{
+    m_index = -1;
+    m_flow.clear();
+    m_stack->setCurrentWidget(m_start);
+    m_titles->setVisible(false);
+    m_nav->setVisible(false);
+    m_modeLabel->setText(tr("Forensic acquisition"));
+    updateSteps();
+}
+
+void MainWindow::setMode(AcquisitionMode mode)
+{
+    m_ctx.settings.mode = mode;
+    WizardPage *source = mode == AcquisitionMode::PhysicalDisk ? static_cast<WizardPage *>(m_disk)
+                         : mode == AcquisitionMode::Logical    ? static_cast<WizardPage *>(m_logical)
+                                                               : static_cast<WizardPage *>(m_artifacts);
+    m_flow = {source, m_dest, m_case, m_review, m_acquire, m_finish};
+    m_modeLabel->setText(modeName(mode));
+    goTo(FSource);
+}
+
+void MainWindow::showPage(int index)
+{
+    if (index < 0) {
+        showStart();
+        return;
+    }
+    if (m_flow.isEmpty())
+        setMode(m_ctx.settings.mode);
+    goTo(index);
+}
+
+void MainWindow::updateSteps()
+{
+    m_steps->clear();
+    for (int i = 0; i < m_flow.size(); ++i) {
+        auto *it = new QListWidgetItem;
+        it->setFlags(Qt::ItemIsEnabled);
+        const QString label = m_flow[i]->title();
+        it->setText(i < m_index ? QStringLiteral("✓   %1").arg(label) : QStringLiteral("%1   %2").arg(i + 1).arg(label));
+        QFont f = it->font();
+        f.setWeight(i == m_index ? QFont::DemiBold : QFont::Normal);
+        it->setFont(f);
+        it->setForeground(i == m_index ? themeColor(QStringLiteral("text"))
+                          : i < m_index ? themeColor(QStringLiteral("success"))
+                                        : themeColor(QStringLiteral("tertiary")));
+        it->setBackground(i == m_index ? themeColor(QStringLiteral("selection")) : QColor(Qt::transparent));
+        m_steps->addItem(it);
+    }
 }
 
 void MainWindow::goTo(int index)
 {
-    m_stack->setCurrentIndex(index);
-    WizardPage *p = m_pages[index];
+    m_index = index;
+    WizardPage *p = m_flow[index];
+    m_stack->setCurrentWidget(p);
+    m_titles->setVisible(true);
     m_pageTitle->setText(p->title());
     m_pageSubtitle->setText(p->subtitle());
-    for (int i = 0; i < m_steps->count(); ++i) {
-        QListWidgetItem *it = m_steps->item(i);
-        const QString state = i < index ? QStringLiteral("done") : i == index ? QStringLiteral("current") : QStringLiteral("todo");
-        it->setData(Qt::UserRole, state);
-        QFont f = it->font();
-        f.setBold(i == index);
-        it->setFont(f);
-        it->setForeground(i == index ? QColor(0xe6, 0xed, 0xf3) : i < index ? QColor(0x3f, 0xb9, 0x50) : QColor(0x6e, 0x7d, 0x91));
-        it->setBackground(i == index ? QColor(0x1f, 0x6f, 0xeb, 60) : QColor(Qt::transparent));
-        const QString label = m_pages[i]->title();
-        it->setText(i < index ? QStringLiteral("✓   %1").arg(label) : QStringLiteral("%1   %2").arg(i + 1).arg(label));
-    }
-    const bool setup = index <= PReview;
-    m_back->setVisible(setup);
-    m_next->setVisible(setup);
-    m_back->setEnabled(index > PSource);
-    m_next->setText(index == PReview ? tr("Start acquisition") : tr("Next"));
-    m_next->setObjectName(index == PReview ? QStringLiteral("primaryStart") : QString());
+    m_pageSubtitle->setVisible(!p->subtitle().isEmpty());
+    updateSteps();
+    const bool setup = index <= FReview;
+    const bool col = isCollectionMode(m_ctx.settings.mode);
+    m_nav->setVisible(setup);
+    m_back->setText(index == FSource ? tr("Change mode") : tr("Back"));
+    m_next->setText(index == FReview ? (col ? tr("Start collection") : tr("Start acquisition")) : tr("Continue"));
+    m_next->setObjectName(index == FReview ? QStringLiteral("primaryStart") : QString());
     m_next->style()->unpolish(m_next);
     m_next->style()->polish(m_next);
     p->enterPage();
+    m_pageTitle->setText(p->title());          // titles can depend on what enterPage() prepared
+    m_pageSubtitle->setText(p->subtitle());
 }
-
-int MainWindow::currentPage() const { return m_stack->currentIndex(); }
 
 void MainWindow::next()
 {
-    const int i = m_stack->currentIndex();
-    if (!m_pages[i]->commitPage())
+    if (m_index < 0 || !m_flow[m_index]->commitPage())
         return;
-    if (i == PReview)
+    if (m_index == FReview)
         startAcquisition();
     else
-        goTo(i + 1);
+        goTo(m_index + 1);
 }
 
 void MainWindow::back()
 {
-    const int i = m_stack->currentIndex();
-    if (i > PSource && i <= PReview)
-        goTo(i - 1);
+    if (m_index == FSource)
+        showStart();
+    else if (m_index > FSource && m_index <= FReview)
+        goTo(m_index - 1);
 }
 
 void MainWindow::startAcquisition()
 {
+    if (m_flow.isEmpty())
+        setMode(m_ctx.settings.mode);
     m_ctx.result = AcquisitionResult();
+    m_ctx.map.reset();
     m_thread = new QThread(this);
-    auto *engine = new AcquisitionEngine(m_ctx.settings);
+    EngineBase *engine = nullptr;
+    if (isCollectionMode(m_ctx.settings.mode)) {
+        engine = new CollectionEngine(m_ctx.settings);
+    } else {
+        auto *disk = new AcquisitionEngine(m_ctx.settings);
+        connect(disk, &AcquisitionEngine::sectorMapReady, this, [this, disk] {
+            m_ctx.map = disk->sectorMap();     // engine lives until its thread finishes
+            m_acquire->setMap(m_ctx.map);
+        });
+        engine = disk;
+    }
     m_engine = engine;
     engine->moveToThread(m_thread);
     m_acquire->attach(engine);
-    m_ctx.map.reset();
-    connect(engine, &AcquisitionEngine::sectorMapReady, this, [this, engine] {
-        m_ctx.map = engine->sectorMap();   // engine lives until its thread finishes
-        m_acquire->setMap(m_ctx.map);
-    });
-    connect(m_thread, &QThread::started, engine, &AcquisitionEngine::run);
-    connect(engine, &AcquisitionEngine::finished, this, &MainWindow::onFinished);
+    connect(m_thread, &QThread::started, engine, &EngineBase::run);
+    connect(engine, &EngineBase::finished, this, &MainWindow::onFinished);
     connect(m_thread, &QThread::finished, engine, &QObject::deleteLater);
-    goTo(PAcquire);
+    goTo(FAcquire);
     m_thread->start();
 }
 
@@ -240,7 +305,7 @@ void MainWindow::onFinished(const AcquisitionResult &result)
         close();
         return;
     }
-    goTo(PFinish);
+    goTo(FFinish);
     QApplication::alert(this);
 }
 
@@ -251,7 +316,10 @@ void MainWindow::newAcquisition()
     m_ctx.settings.destinationDir = dir;
     m_ctx.result = AcquisitionResult();
     m_ctx.disks.clear();
-    goTo(PSource);
+    m_ctx.collectionFiles = 0;
+    m_ctx.collectionBytes = 0;
+    m_ctx.collectionRoots.clear();
+    showStart();
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -260,8 +328,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->accept();
         return;
     }
-    if (QMessageBox::warning(this, tr("Acquisition running"),
-                             tr("An acquisition is in progress. Cancel it and exit?"),
+    if (QMessageBox::warning(this, tr("Acquisition running"), tr("An acquisition is in progress. Cancel it and exit?"),
                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
         m_closeAfterCancel = true;
         if (m_engine)

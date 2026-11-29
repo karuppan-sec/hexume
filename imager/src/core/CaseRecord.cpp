@@ -78,6 +78,66 @@ QJsonObject CaseRecord::toJson(const AcquisitionSettings &s, const AcquisitionRe
     primary[QStringLiteral("model")] = c.primaryCopyModel;
     cs[QStringLiteral("primaryCopyStorage")] = primary;
     root[QStringLiteral("case")] = cs;
+    root[QStringLiteral("mode")] = s.mode == AcquisitionMode::Logical     ? QStringLiteral("logical")
+                                   : s.mode == AcquisitionMode::Artifacts ? QStringLiteral("windows-artifacts")
+                                                                          : QStringLiteral("physical-disk");
+
+    if (isCollectionMode(s.mode)) {
+        QJsonObject src;
+        src[QStringLiteral("type")] = root[QStringLiteral("mode")];
+        if (s.mode == AcquisitionMode::Logical)
+            src[QStringLiteral("items")] = QJsonArray::fromStringList(s.logicalItems);
+        else {
+            src[QStringLiteral("volumeRoot")] = s.artifactRoot;
+            src[QStringLiteral("targets")] = QJsonArray::fromStringList(s.artifactTargets);
+        }
+        src[QStringLiteral("rawNtfsRequested")] = s.rawNtfs;
+        root[QStringLiteral("source")] = src;
+
+        QJsonObject img;
+        img[QStringLiteral("format")] = QStringLiteral("zip64-stored-collection");
+        img[QStringLiteral("container")] = QFileInfo(r.containerPath).fileName();
+        img[QStringLiteral("manifest")] = QFileInfo(r.manifestPath).fileName();
+        img[QStringLiteral("manifestInContainer")] = QStringLiteral("DFIR-Collection-Manifest.csv");
+        img[QStringLiteral("destinationDir")] = s.destinationDir;
+        img[QStringLiteral("baseName")] = s.baseName;
+        QJsonArray files;
+        for (const auto &f : r.outputFiles) {
+            QJsonObject fo;
+            fo[QStringLiteral("name")] = QFileInfo(f.path).fileName();
+            fo[QStringLiteral("sizeBytes")] = QString::number(f.sizeBytes);
+            files.append(fo);
+        }
+        img[QStringLiteral("files")] = files;
+        root[QStringLiteral("image")] = img;
+
+        QJsonObject acq;
+        acq[QStringLiteral("status")] = r.success ? QStringLiteral("completed") : r.cancelled ? QStringLiteral("cancelled") : QStringLiteral("failed");
+        acq[QStringLiteral("error")] = r.errorMessage;
+        acq[QStringLiteral("startedUtc")] = iso(r.started);
+        acq[QStringLiteral("finishedUtc")] = iso(r.finished);
+        acq[QStringLiteral("durationSeconds")] = r.started.isValid() && r.finished.isValid() ? r.started.secsTo(r.finished) : 0;
+        acq[QStringLiteral("bytesCollected")] = QString::number(r.bytesAcquired);
+        acq[QStringLiteral("filesCollected")] = r.filesCollected;
+        acq[QStringLiteral("filesViaRawNtfs")] = r.filesRaw;
+        acq[QStringLiteral("filesSkipped")] = r.filesFailed;
+        acq[QStringLiteral("skipped")] = QJsonArray::fromStringList(r.failedItems.mid(0, 1000));
+        acq[QStringLiteral("containerHashes")] = hashes(r.acquisitionHashes);
+        root[QStringLiteral("acquisition")] = acq;
+
+        QJsonObject ver;
+        ver[QStringLiteral("performed")] = r.verifyPerformed;
+        if (r.verifyPerformed) {
+            ver[QStringLiteral("passed")] = r.verifyPassed;
+            ver[QStringLiteral("message")] = r.verifyMessage;
+            ver[QStringLiteral("startedUtc")] = iso(r.verifyStarted);
+            ver[QStringLiteral("finishedUtc")] = iso(r.verifyFinished);
+            ver[QStringLiteral("containerHashes")] = hashes(r.verifyHashes);
+        }
+        root[QStringLiteral("verification")] = ver;
+        root[QStringLiteral("warnings")] = QJsonArray::fromStringList(r.warnings);
+        return root;
+    }
 
     const DeviceInfo &d = s.source;
     QJsonObject src;

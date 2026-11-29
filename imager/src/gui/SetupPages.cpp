@@ -2,6 +2,8 @@
 #include "Pages.h"
 
 #include "core/AcquisitionEngine.h"
+#include "core/ArtifactTargets.h"
+#include "Theme.h"
 #include "core/DeviceEnumerator.h"
 #include "core/ImageWriter.h"
 
@@ -23,6 +25,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QStorageInfo>
 #include <QStyle>
 #include <QTableWidget>
 #include <QTextBrowser>
@@ -194,12 +197,12 @@ void SourcePage::updateDetails()
     }
     const DeviceInfo &d = m_rows[rows.first().row()];
     QString html = QStringLiteral("<table cellspacing='3'>"
-                                  "<tr><td style='color:#8b9bb0'>Device</td><td><b>%1</b></td></tr>"
-                                  "<tr><td style='color:#8b9bb0'>Model</td><td>%2 %3</td></tr>"
-                                  "<tr><td style='color:#8b9bb0'>Serial</td><td>%4</td></tr>"
-                                  "<tr><td style='color:#8b9bb0'>Firmware</td><td>%5</td></tr>"
-                                  "<tr><td style='color:#8b9bb0'>Size</td><td>%6 (%7 bytes)</td></tr>"
-                                  "<tr><td style='color:#8b9bb0'>Volumes</td><td>%8</td></tr></table>")
+                                  "<tr><td style='color:#86868b'>Device</td><td><b>%1</b></td></tr>"
+                                  "<tr><td style='color:#86868b'>Model</td><td>%2 %3</td></tr>"
+                                  "<tr><td style='color:#86868b'>Serial</td><td>%4</td></tr>"
+                                  "<tr><td style='color:#86868b'>Firmware</td><td>%5</td></tr>"
+                                  "<tr><td style='color:#86868b'>Size</td><td>%6 (%7 bytes)</td></tr>"
+                                  "<tr><td style='color:#86868b'>Volumes</td><td>%8</td></tr></table>")
                        .arg(esc(d.path), esc(d.vendor), d.model.toHtmlEscaped(), esc(d.serial), esc(d.firmware),
                             formatBytes(d.sizeBytes))
                        .arg(d.sizeBytes)
@@ -259,6 +262,7 @@ DestinationPage::DestinationPage(WizardContext *ctx, QWidget *parent) : WizardPa
     lay->addWidget(where);
 
     auto *fmt = new QGroupBox(tr("Format"));
+    m_formatBox = fmt;
     auto *ff = new QFormLayout(fmt);
     ff->setLabelAlignment(Qt::AlignRight);
     m_format = new QComboBox;
@@ -291,6 +295,16 @@ DestinationPage::DestinationPage(WizardContext *ctx, QWidget *parent) : WizardPa
     ff->addRow(tr("Segment size"), m_segment);
     lay->addWidget(fmt);
 
+    auto *cont = new QGroupBox(tr("Container"));
+    auto *cl = new QVBoxLayout(cont);
+    m_containerNote = new QLabel(tr("<b>ZIP64 container</b>, uncompressed, with each file's original path and NTFS "
+                                    "timestamps. A manifest with the MD5, SHA-1 and SHA-256 of every file is stored "
+                                    "inside the container and next to it."));
+    m_containerNote->setWordWrap(true);
+    m_containerNote->setTextFormat(Qt::RichText);
+    cl->addWidget(m_containerNote);
+    lay->addWidget(cont);
+
     auto *integ = new QGroupBox(tr("Integrity"));
     auto *iv = new QVBoxLayout(integ);
     auto *hashRow = new QHBoxLayout;
@@ -311,14 +325,16 @@ DestinationPage::DestinationPage(WizardContext *ctx, QWidget *parent) : WizardPa
     m_verify = new QCheckBox(tr("Verify image after acquisition (re-read and compare hashes)"));
     m_verify->setChecked(true);
     iv->addWidget(m_verify);
-    auto *retryRow = new QHBoxLayout;
+    m_retriesRow = new QWidget;
+    auto *retryRow = new QHBoxLayout(m_retriesRow);
+    retryRow->setContentsMargins(0, 0, 0, 0);
     m_retries = new QSpinBox;
     m_retries->setRange(0, 20);
     m_retries->setValue(2);
     retryRow->addWidget(new QLabel(tr("Retries per unreadable sector:")));
     retryRow->addWidget(m_retries);
     retryRow->addStretch();
-    iv->addLayout(retryRow);
+    iv->addWidget(m_retriesRow);
     m_kernelRo = new QCheckBox(tr("Set kernel read-only flag on the source block device (BLKROSET)"));
     m_kernelRo->setChecked(true);
 #ifdef Q_OS_WIN
@@ -343,10 +359,50 @@ DestinationPage::DestinationPage(WizardContext *ctx, QWidget *parent) : WizardPa
 
 ImageFormat DestinationPage::currentFormat() const { return ImageFormat(m_format->currentData().toInt()); }
 
+QString DestinationPage::subtitle() const
+{
+    return isCollectionMode(m_ctx->settings.mode) ? tr("Where the collection container is written.")
+                                                  : tr("Where the image is written and how it is stored.");
+}
+
+quint64 DestinationPage::neededBytes() const
+{
+    return collection() ? m_ctx->collectionBytes : m_ctx->settings.source.sizeBytes;
+}
+
+// Collections: refuse to write onto a volume the collection reads from.
+QString DestinationPage::sourceConflict(const QString &dir) const
+{
+    if (!collection())
+        return {};
+    QString probe = dir;
+    while (!probe.isEmpty() && !QFileInfo::exists(probe))
+        probe = QFileInfo(probe).path() == probe ? QString() : QFileInfo(probe).path();
+    const QString destRoot = probe.isEmpty() ? QString() : QStorageInfo(probe).rootPath();
+    for (const QString &r : m_ctx->collectionRoots)
+        if (!destRoot.isEmpty() && destRoot.compare(r, Qt::CaseInsensitive) == 0)
+            return QDir::toNativeSeparators(r);
+    return {};
+}
+
 void DestinationPage::enterPage()
 {
-    if (m_base->text().isEmpty())
-        m_base->setText(QStringLiteral("Evidence_%1").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmm"))));
+    const AcquisitionMode mode = m_ctx->settings.mode;
+    const bool col = collection();
+    m_formatBox->setVisible(!col);
+    m_containerNote->parentWidget()->setVisible(col);
+    m_retriesRow->setVisible(!col);
+#ifndef Q_OS_WIN
+    m_kernelRo->setVisible(!col);
+#endif
+    m_verify->setText(col ? tr("Verify the container after collection (re-read every file and compare hashes)")
+                          : tr("Verify image after acquisition (re-read and compare hashes)"));
+    const QString prefix = mode == AcquisitionMode::PhysicalDisk ? QStringLiteral("Evidence")
+                           : mode == AcquisitionMode::Logical     ? QStringLiteral("Logical")
+                                                                  : QStringLiteral("Triage");
+    if (m_base->text().isEmpty() || mode != m_lastMode)
+        m_base->setText(QStringLiteral("%1_%2").arg(prefix, QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmm"))));
+    m_lastMode = mode;
     updateInfo();
 }
 
@@ -384,7 +440,7 @@ void DestinationPage::updateInfo()
         m_ctx->disks = DeviceEnumerator::enumerate();
     m_ctx->destinationDisk = probe.isEmpty() ? std::nullopt : DeviceEnumerator::diskForPath(probe, m_ctx->disks);
     const quint64 free = probe.isEmpty() ? 0 : DeviceEnumerator::freeSpace(probe);
-    const quint64 need = m_ctx->settings.source.sizeBytes;
+    const quint64 need = neededBytes();
 
     QString html;
     QString level = QStringLiteral("info");
@@ -392,16 +448,25 @@ void DestinationPage::updateInfo()
         const DeviceInfo &d = *m_ctx->destinationDisk;
         html += tr("Destination drive: <b>%1</b> &nbsp; S/N <b>%2</b>").arg(esc(d.model), esc(d.serial));
         html += tr("<br>This serial will be recorded as the <b>primary copy HDD</b>.");
-        if (!m_ctx->settings.source.isImageFile && d.path == m_ctx->settings.source.path) {
+        if (!collection() && !m_ctx->settings.source.isImageFile && d.path == m_ctx->settings.source.path) {
             html += tr("<br><b>The destination is on the source disk. Choose another drive.</b>");
             level = QStringLiteral("bad");
         }
     } else {
         html += tr("Destination drive could not be identified (network share or virtual volume). Enter the primary copy HDD serial manually on the next page.");
     }
+    const QString conflict = sourceConflict(dir);
+    if (!conflict.isEmpty()) {
+        html += tr("<br><b>The destination is on %1, which this collection reads from. Choose another drive.</b>").arg(conflict);
+        level = QStringLiteral("bad");
+    }
     if (free) {
-        html += tr("<br>Free space: <b>%1</b> &nbsp; Source size: <b>%2</b>").arg(formatBytes(free), formatBytes(need));
-        if (free < need && level != QLatin1String("bad")) {
+        html += tr("<br>Free space: <b>%1</b> &nbsp; %2: <b>%3</b>")
+                    .arg(formatBytes(free), collection() ? tr("Selection") : tr("Source size"), formatBytes(need));
+        if (collection() && free < need && level != QLatin1String("bad")) {
+            html += tr("<br><b>Not enough free space for the collection.</b>");
+            level = QStringLiteral("bad");
+        } else if (free < need && level != QLatin1String("bad")) {
             html += isEwfFormat(currentFormat())
                         ? tr("<br>Free space is below the source size. A compressed E01 may still fit, but it is not guaranteed.")
                         : tr("<br><b>Not enough free space for a raw image.</b>");
@@ -422,7 +487,12 @@ bool DestinationPage::commitPage()
     }
     if (base != m_base->text().trimmed())
         m_base->setText(base);
-    if (m_ctx->destinationDisk && !m_ctx->settings.source.isImageFile
+    if (!sourceConflict(dir).isEmpty()) {
+        QMessageBox::critical(this, title(), tr("The destination is on %1, which this collection reads from. Writing there "
+                                                "would alter the evidence.").arg(sourceConflict(dir)));
+        return false;
+    }
+    if (!collection() && m_ctx->destinationDisk && !m_ctx->settings.source.isImageFile
         && m_ctx->destinationDisk->path == m_ctx->settings.source.path) {
         QMessageBox::critical(this, title(), tr("The destination folder is on the source disk. Writing there would alter the evidence."));
         return false;
@@ -432,10 +502,10 @@ bool DestinationPage::commitPage()
         return false;
     }
     const quint64 free = DeviceEnumerator::freeSpace(dir);
-    const quint64 need = m_ctx->settings.source.sizeBytes;
+    const quint64 need = neededBytes();
     if (free && free < need) {
-        if (!isEwfFormat(currentFormat())) {
-            QMessageBox::critical(this, title(), tr("Not enough free space for a raw image (%1 free, %2 needed).").arg(formatBytes(free), formatBytes(need)));
+        if (collection() || !isEwfFormat(currentFormat())) {
+            QMessageBox::critical(this, title(), tr("Not enough free space (%1 free, %2 needed).").arg(formatBytes(free), formatBytes(need)));
             return false;
         }
         if (QMessageBox::warning(this, title(), tr("Only %1 free for a %2 source. Continue and rely on compression?").arg(formatBytes(free), formatBytes(need)),
@@ -577,25 +647,52 @@ void ReviewPage::enterPage()
 {
     const AcquisitionSettings &s = m_ctx->settings;
     const CaseInfo &c = s.caseInfo;
-    auto row = [](const QString &k, const QString &v) {
-        return QStringLiteral("<tr><td style='color:#8b9bb0;padding:3px 16px 3px 0'>%1</td><td>%2</td></tr>").arg(k, esc(v));
+    const QString secondary = themeColor(QStringLiteral("secondary")).name();
+    const QString accent = themeColor(QStringLiteral("accent")).name();
+    auto row = [&](const QString &k, const QString &v) {
+        return QStringLiteral("<tr><td style='color:%3;padding:3px 16px 3px 0'>%1</td><td>%2</td></tr>").arg(k, esc(v), secondary);
     };
-    auto head = [](const QString &t) {
-        return QStringLiteral("<tr><td colspan='2' style='padding-top:14px;color:#58a6ff;font-weight:600'>%1</td></tr>").arg(t);
+    auto head = [&](const QString &t) {
+        return QStringLiteral("<tr><td colspan='2' style='padding-top:14px;color:%2;font-weight:600'>%1</td></tr>").arg(t, accent);
     };
+    const bool col = isCollectionMode(s.mode);
     QString h = QStringLiteral("<table cellspacing='0'>");
     h += head(tr("SOURCE"));
-    h += row(tr("Device"), s.source.path);
-    h += row(tr("Model"), s.source.vendorModel());
-    h += row(tr("Serial"), s.source.serial);
-    h += row(tr("Size"), QStringLiteral("%1 (%2 bytes)").arg(formatBytes(s.source.sizeBytes)).arg(s.source.sizeBytes));
+    h += row(tr("Mode"), modeName(s.mode));
+    if (s.mode == AcquisitionMode::Logical) {
+        QStringList items;
+        for (const QString &i : s.logicalItems)
+            items << QDir::toNativeSeparators(i);
+        h += row(tr("Items"), items.join(QStringLiteral("\n")));
+    } else if (s.mode == AcquisitionMode::Artifacts) {
+        h += row(tr("Windows volume"), QDir::toNativeSeparators(s.artifactRoot));
+        QStringList t;
+        for (const QString &k : s.artifactTargets)
+            if (const ArtifactTarget *a = findArtifactTarget(k))
+                t << a->title;
+        h += row(tr("Artifacts"), t.join(QStringLiteral(", ")));
+    } else {
+        h += row(tr("Device"), s.source.path);
+        h += row(tr("Model"), s.source.vendorModel());
+        h += row(tr("Serial"), s.source.serial);
+        h += row(tr("Size"), QStringLiteral("%1 (%2 bytes)").arg(formatBytes(s.source.sizeBytes)).arg(s.source.sizeBytes));
+    }
+    if (col) {
+        h += row(tr("Selection"), tr("%1 files, %2").arg(m_ctx->collectionFiles).arg(formatBytes(m_ctx->collectionBytes)));
+        h += row(tr("Read method"), s.rawNtfs ? tr("Raw NTFS where possible, file API otherwise") : tr("File API"));
+    }
     h += head(tr("DESTINATION"));
-    h += row(tr("Image"), QDir::toNativeSeparators(QDir(s.destinationDir).filePath(s.baseName)) + QLatin1Char('.') + imageFormatExtension(s.format));
-    h += row(tr("Format"), imageFormatName(s.format));
-    if (isEwfFormat(s.format))
-        h += row(tr("Compression"), compressionName(s.compression));
-    if (s.format != ImageFormat::RawSingle)
-        h += row(tr("Segment size"), formatMiB(s.segmentSizeBytes));
+    if (col) {
+        h += row(tr("Container"), QDir::toNativeSeparators(QDir(s.destinationDir).filePath(s.baseName)) + QStringLiteral(".zip"));
+        h += row(tr("Format"), tr("ZIP64, uncompressed, with manifest"));
+    } else {
+        h += row(tr("Image"), QDir::toNativeSeparators(QDir(s.destinationDir).filePath(s.baseName)) + QLatin1Char('.') + imageFormatExtension(s.format));
+        h += row(tr("Format"), imageFormatName(s.format));
+        if (isEwfFormat(s.format))
+            h += row(tr("Compression"), compressionName(s.compression));
+        if (s.format != ImageFormat::RawSingle)
+            h += row(tr("Segment size"), formatMiB(s.segmentSizeBytes));
+    }
     h += row(tr("Hashes"), s.sha256 ? QStringLiteral("MD5, SHA-1, SHA-256") : QStringLiteral("MD5, SHA-1"));
     h += row(tr("Verify"), s.verify ? tr("Yes") : tr("No"));
     h += head(tr("CASE"));

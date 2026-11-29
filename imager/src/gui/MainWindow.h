@@ -13,7 +13,7 @@ class QThread;
 
 namespace dfir {
 
-class AcquisitionEngine;
+class EngineBase;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -21,10 +21,11 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
-    // For tests / screenshots: direct access to wizard state and pages.
+    // For tests / screenshots.
     WizardContext &context() { return m_ctx; }
-    void showPage(int index) { goTo(index); }
-    int currentPage() const;
+    void setMode(AcquisitionMode mode);      // choose a mode and show its first step
+    void showPage(int index);                // step of the current mode; -1 = start screen
+    int currentPage() const { return m_index; }
     void startAcquisition();
 
 protected:
@@ -35,26 +36,42 @@ private slots:
     void back();
     void onFinished(const dfir::AcquisitionResult &result);
     void newAcquisition();
+    void toggleTheme();
 
 private:
-    enum PageIndex { PSource, PDestination, PCase, PReview, PAcquire, PFinish };
-    QWidget *buildHeader();
+    enum FlowIndex { FSource, FDestination, FCase, FReview, FAcquire, FFinish };
+    QWidget *buildSidebar();
+    void showStart();
     void goTo(int index);
+    void updateSteps();
     bool running() const { return m_thread != nullptr; }
 
     WizardContext m_ctx;
     QListWidget *m_steps = nullptr;
+    QLabel *m_modeLabel = nullptr;
+    QPushButton *m_themeBtn = nullptr;
     QStackedWidget *m_stack = nullptr;
+    QWidget *m_titles = nullptr;
     QLabel *m_pageTitle = nullptr;
     QLabel *m_pageSubtitle = nullptr;
+    QWidget *m_nav = nullptr;
     QPushButton *m_back = nullptr;
     QPushButton *m_next = nullptr;
-    QVector<WizardPage *> m_pages;
+
+    StartPage *m_start = nullptr;
+    SourcePage *m_disk = nullptr;
+    LogicalSourcePage *m_logical = nullptr;
+    ArtifactSourcePage *m_artifacts = nullptr;
+    DestinationPage *m_dest = nullptr;
+    CasePage *m_case = nullptr;
+    ReviewPage *m_review = nullptr;
     AcquirePage *m_acquire = nullptr;
     FinishPage *m_finish = nullptr;
+    QVector<WizardPage *> m_flow;
+    int m_index = -1;
 
     QThread *m_thread = nullptr;
-    QPointer<AcquisitionEngine> m_engine;
+    QPointer<EngineBase> m_engine;
     bool m_closeAfterCancel = false;
 };
 

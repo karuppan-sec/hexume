@@ -20,6 +20,9 @@ fi
 if ! pkg-config --exists libewf; then
   "${HERE}/build-libewf.sh"
 fi
+if ! pkg-config --exists libfsntfs; then
+  "${HERE}/build-libfsntfs.sh"
+fi
 
 cmake -S "${ROOT}" -B "${ROOT}/build/windows" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "${ROOT}/build/windows"
@@ -30,6 +33,7 @@ mkdir -p "${DIST}"
 # sitting in dist/windows would otherwise make the build fail.
 find "${DIST:?}" -mindepth 1 -delete
 cp "${ROOT}/build/windows/dfir-imager.exe" "${DIST}/"
+cp "${ROOT}/resources/THIRD-PARTY-NOTICES.txt" "${DIST}/"
 
 # Qt plugins + libraries
 DEPLOY="$(command -v windeployqt6 || command -v windeployqt-qt6 || command -v windeployqt || true)"

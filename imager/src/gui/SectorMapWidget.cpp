@@ -1,4 +1,5 @@
 #include "SectorMapWidget.h"
+#include "Theme.h"
 
 #include <QMouseEvent>
 #include <QPainter>
@@ -70,18 +71,19 @@ void SectorMapWidget::resizeEvent(QResizeEvent *)
 void SectorMapWidget::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    sectormap::paintLegend(p, QRectF(0, 2, width(), kLegendHeight));
+    const bool light = !darkThemeEnabled();
+    sectormap::paintLegend(p, QRectF(0, 2, width(), kLegendHeight), light);
     if (!m_map || m_layout.cells == 0) {
         // Placeholder grid before the source is opened.
         sectormap::Layout l = sectormap::layoutFor(gridArea(), 100000);
         QVector<quint8> empty(l.cells, sectormap::CPending);
-        sectormap::paintGrid(p, l, empty);
+        sectormap::paintGrid(p, l, empty, light);
         return;
     }
-    sectormap::paintGrid(p, m_layout, m_cells);
+    sectormap::paintGrid(p, m_layout, m_cells, light);
     if (m_hover >= 0 && m_hover < m_layout.cells) {
         p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(QColor(0xe6, 0xed, 0xf3), 1.5));
+        p.setPen(QPen(themeColor(QStringLiteral("text")), 1.5));
         p.setBrush(Qt::NoBrush);
         const double r = m_layout.cell * 0.22;
         p.drawRoundedRect(m_layout.cellRect(m_hover).adjusted(-1, -1, 1, 1), r, r);

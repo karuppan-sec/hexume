@@ -12,6 +12,9 @@
 #include <QPixmap>
 #include <QTextStream>
 #include <QTimer>
+#include <QFileInfo>
+#include <QTreeWidget>
+#include <QElapsedTimer>
 
 using namespace dfir;
 
@@ -100,12 +103,61 @@ int main(int argc, char *argv[])
     r.outputFiles = {{QStringLiteral("E:\\Cases\\2026-CYB-0142\\EV-001_Samsung870.E01"), 2147483648ull},
                      {QStringLiteral("E:\\Cases\\2026-CYB-0142\\EV-001_Samsung870.E02"), 1873741824ull}};
 
+    auto shot = [&](const QString &name) {
+        app.processEvents();
+        const QString file = QDir(outDir).filePath(name + QStringLiteral(".png"));
+        out << (w.grab().save(file) ? "saved " : "FAILED ") << file << "\n";
+    };
+    auto settle = [&](int ms) {             // let background scans finish
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < ms)
+            app.processEvents(QEventLoop::AllEvents, 50);
+    };
+
+    w.showPage(-1);
+    shot(QStringLiteral("0-start"));
+
+    w.setMode(AcquisitionMode::PhysicalDisk);
     const char *names[] = {"1-source", "2-destination", "3-case", "4-review", "5-acquire", "6-complete"};
     for (int i = 0; i < 6; ++i) {
         w.showPage(i);
-        app.processEvents();
-        const QString file = QDir(outDir).filePath(QString::fromLatin1(names[i]) + QStringLiteral(".png"));
-        out << (w.grab().save(file) ? "saved " : "FAILED ") << file << "\n";
+        shot(QString::fromLatin1(names[i]));
     }
+
+    // Targeted logical imaging
+    w.setMode(AcquisitionMode::Logical);
+    if (auto *page = w.findChild<LogicalSourcePage *>())
+        if (auto *tree = page->findChild<QTreeWidget *>()) {
+            for (const char *p : {"C:/Users/Public/Documents", "C:/Windows/System32/drivers/etc/hosts"})
+                new QTreeWidgetItem(tree, {QString::fromLatin1(p), QFileInfo(QString::fromLatin1(p)).isDir() ? "Folder" : "File"});
+            w.showPage(0);
+        }
+    settle(2500);
+    shot(QStringLiteral("L1-logical-source"));
+
+    // Windows artifacts
+    w.setMode(AcquisitionMode::Artifacts);
+    settle(4000);
+    shot(QStringLiteral("A1-artifacts-source"));
+    c.settings.mode = AcquisitionMode::Artifacts;
+    c.settings.artifactRoot = QStringLiteral("C:/");
+    c.settings.artifactTargets = {QStringLiteral("registry_system"), QStringLiteral("evtx"), QStringLiteral("mft"), QStringLiteral("lnk")};
+    c.settings.baseName = QStringLiteral("Triage_EV-002");
+    c.collectionFiles = 412;
+    c.collectionBytes = 1623456789ull;
+    w.showPage(1);
+    shot(QStringLiteral("A2-artifacts-destination"));
+    w.showPage(3);
+    shot(QStringLiteral("A4-artifacts-review"));
+    r.filesCollected = 409;
+    r.filesRaw = 37;
+    r.filesFailed = 3;
+    r.bytesAcquired = 1623456789ull;
+    r.failedItems = {QStringLiteral("C:/Windows/System32/winevt/Logs/Microsoft-Windows-Bits.evtx - cannot open (Access is denied)")};
+    r.outputFiles = {{QStringLiteral("E:/Cases/2026-CYB-0142/Triage_EV-002.zip"), 1624987654ull},
+                     {QStringLiteral("E:/Cases/2026-CYB-0142/Triage_EV-002.manifest.csv"), 98213ull}};
+    w.showPage(5);
+    shot(QStringLiteral("A6-artifacts-complete"));
     return 0;
 }

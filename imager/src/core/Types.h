@@ -57,8 +57,22 @@ struct CaseInfo {
     QString primaryCopyModel;
 };
 
+// What the Imager acquires.
+enum class AcquisitionMode {
+    PhysicalDisk,   // sector-by-sector image of a whole disk (E01 / raw)
+    Logical,        // targeted files and folders -> ZIP container + manifest
+    Artifacts       // Windows forensic artifacts (KAPE-style triage) -> ZIP container + manifest
+};
+
 struct AcquisitionSettings {
+    AcquisitionMode mode = AcquisitionMode::PhysicalDisk;
     DeviceInfo source;
+    // Logical mode: files and folders to collect (absolute paths).
+    QStringList logicalItems;
+    // Artifacts mode: root of the Windows volume ("C:/", "E:/") and target keys.
+    QString artifactRoot;
+    QStringList artifactTargets;
+    bool rawNtfs = true;                      // read via raw NTFS (no locks, no atime change) when possible
     QString destinationDir;
     QString baseName;                         // file name without extension
     ImageFormat format = ImageFormat::EwfEncase6;
@@ -122,6 +136,14 @@ struct AcquisitionResult {
     QString mapfilePath;            // GNU ddrescue-compatible mapfile
     QString sectorMapImagePath;     // PNG of the final sector map
 
+    // Logical / artifact collections
+    QString containerPath;          // <name>.zip
+    QString manifestPath;           // <name>.manifest.csv
+    int filesCollected = 0;
+    int filesFailed = 0;
+    int filesRaw = 0;               // read through raw NTFS
+    QStringList failedItems;        // "path - reason"
+
     quint64 badSectorCount() const;
 };
 
@@ -134,6 +156,8 @@ QString imageFormatExtension(ImageFormat f);   // first segment extension, e.g. 
 bool isEwfFormat(ImageFormat f);
 QString compressionName(Compression c);
 QString sanitizeFileName(const QString &name);
+inline bool isCollectionMode(AcquisitionMode m) { return m != AcquisitionMode::PhysicalDisk; }
+QString modeName(AcquisitionMode m);
 
 } // namespace dfir
 

@@ -25,6 +25,9 @@ export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:${PK
 if ! pkg-config --exists libewf; then
   "${HERE}/build-libewf.sh"
 fi
+if ! pkg-config --exists libfsntfs; then
+  "${HERE}/build-libfsntfs.sh"
+fi
 
 cmake -S "${ROOT}" -B "${ROOT}/build/linux" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "${ROOT}/build/linux"

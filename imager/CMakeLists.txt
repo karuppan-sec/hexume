@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DFIRImager VERSION 0.1.0 LANGUAGES CXX)
+project(DFIRImager VERSION 0.2.0 LANGUAGES CXX)
 set(DFIR_APP_NAME "DFIR Imager")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -10,6 +10,7 @@ set(CMAKE_AUTORCC ON)
 
 option(DFIR_WITH_LIBEWF "Build with libewf (E01/Ex01 support). OFF = raw (dd) only" ON)
 option(DFIR_REQUIRE_ADMIN "Windows: request administrator rights via the manifest" ON)
+option(DFIR_WITH_LIBFSNTFS "Raw NTFS reading (locked files, no access-time changes) for logical / artifact collection" ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
 
@@ -45,6 +46,21 @@ if(DFIR_WITH_LIBEWF)
 endif()
 
 # --------------------------------------------------------------------------
+# libfsntfs (optional: without it, collections read through the file system only)
+# --------------------------------------------------------------------------
+if(DFIR_WITH_LIBFSNTFS)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBFSNTFS IMPORTED_TARGET libfsntfs)
+    endif()
+    if(LIBFSNTFS_FOUND)
+        message(STATUS "libfsntfs: ${LIBFSNTFS_VERSION}")
+    else()
+        message(WARNING "libfsntfs not found - building without raw NTFS reading (scripts/build-libfsntfs.sh)")
+    endif()
+endif()
+
+# --------------------------------------------------------------------------
 configure_file(src/core/Version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/Version.h @ONLY)
 
 set(CORE_SOURCES
@@ -59,9 +75,14 @@ set(CORE_SOURCES
     src/core/ReportGenerator.h      src/core/ReportGenerator.cpp
     src/core/AcquisitionEngine.h    src/core/AcquisitionEngine.cpp
     src/core/SectorMap.h            src/core/SectorMap.cpp
+    src/core/Engine.h               src/core/Engine.cpp
+    src/core/ZipContainer.h         src/core/ZipContainer.cpp
+    src/core/NtfsRawReader.h        src/core/NtfsRawReader.cpp
+    src/core/ArtifactTargets.h      src/core/ArtifactTargets.cpp
+    src/core/CollectionEngine.h     src/core/CollectionEngine.cpp
 )
 set(GUI_SOURCES
-    src/gui/Pages.h src/gui/SetupPages.cpp src/gui/RunPages.cpp
+    src/gui/Pages.h src/gui/SetupPages.cpp src/gui/RunPages.cpp src/gui/ModePages.cpp
     src/gui/MainWindow.h src/gui/MainWindow.cpp
     src/gui/Theme.h src/gui/Theme.cpp
     src/gui/SectorMapWidget.h src/gui/SectorMapWidget.cpp
@@ -76,6 +97,10 @@ function(dfir_add_core name)
     if(DFIR_WITH_LIBEWF)
         target_compile_definitions(${name} PUBLIC DFIR_HAVE_LIBEWF)
         target_link_libraries(${name} PUBLIC ${LIBEWF_TARGET})
+    endif()
+    if(DFIR_WITH_LIBFSNTFS AND LIBFSNTFS_FOUND)
+        target_compile_definitions(${name} PUBLIC DFIR_HAVE_LIBFSNTFS)
+        target_link_libraries(${name} PUBLIC PkgConfig::LIBFSNTFS)
     endif()
     if(WIN32)
         target_compile_definitions(${name} PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
@@ -118,6 +143,8 @@ if(DFIR_BUILD_TESTS)
     target_compile_definitions(dfir_imager_core_fi PUBLIC DFIR_FAULT_INJECTION)
     add_executable(engine_test tests/engine_test.cpp)
     target_link_libraries(engine_test PRIVATE dfir_imager_core_fi)
+    add_executable(collection_test tests/collection_test.cpp)
+    target_link_libraries(collection_test PRIVATE dfir_imager_core_fi)
     qt_add_executable(gui_snapshot tests/gui_snapshot.cpp ${GUI_SOURCES})
     target_link_libraries(gui_snapshot PRIVATE dfir_imager_core_fi Qt6::Widgets)
 endif()

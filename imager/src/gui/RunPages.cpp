@@ -3,6 +3,7 @@
 
 #include "core/AcquisitionEngine.h"
 #include "SectorMapWidget.h"
+#include "Theme.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -59,12 +60,26 @@ AcquirePage::AcquirePage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, 
     lay->addWidget(m_phase);
 
     // Sector map doubles as the progress indicator.
-    auto *mapBox = new QGroupBox(tr("Sector map"));
-    auto *ml = new QVBoxLayout(mapBox);
+    m_mapBox = new QGroupBox(tr("Sector map"));
+    auto *ml = new QVBoxLayout(m_mapBox);
     m_map = new SectorMapWidget;
     m_map->setMinimumHeight(240);
     ml->addWidget(m_map);
-    lay->addWidget(mapBox, 3);
+    lay->addWidget(m_mapBox, 3);
+
+    // Collections: file progress instead of the sector map.
+    m_itemBox = new QGroupBox(tr("Files"));
+    auto *il = new QVBoxLayout(m_itemBox);
+    m_itemBar = new QProgressBar;
+    m_itemBar->setRange(0, 1000);
+    m_current = new QLabel(QStringLiteral(" "));
+    m_current->setObjectName(QStringLiteral("hint"));
+    m_current->setMinimumWidth(100);
+    m_current->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    il->addWidget(m_itemBar);
+    il->addWidget(m_current);
+    il->addStretch();
+    lay->addWidget(m_itemBox, 1);
 
     auto *stats = new QGroupBox;
     stats->setObjectName(QStringLiteral("statsCard"));
@@ -83,7 +98,10 @@ AcquirePage::AcquirePage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, 
                                                    {tr("Remaining"), m_eta},
                                                    {tr("Unreadable sectors"), m_bad}};
     for (int i = 0; i < cells.size(); ++i) {
-        g->addWidget(statCaption(cells[i].first), 0, i);
+        QLabel *caption = statCaption(cells[i].first);
+        if (cells[i].second == m_bad)
+            m_badCaption = caption;
+        g->addWidget(caption, 0, i);
         g->addWidget(cells[i].second, 1, i);
     }
     lay->addWidget(stats);
@@ -106,8 +124,8 @@ AcquirePage::AcquirePage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, 
     lay->addLayout(bar);
 
     connect(m_cancel, &QPushButton::clicked, this, [this] {
-        if (QMessageBox::question(this, tr("Cancel acquisition"),
-                                  tr("Stop the acquisition? The partial image will be incomplete and marked as cancelled."))
+        if (QMessageBox::question(this, m_cancel->text(),
+                                  tr("Stop now? The partial output will be incomplete and marked as cancelled."))
             == QMessageBox::Yes) {
             m_cancel->setEnabled(false);
             emit cancelRequested();
@@ -119,6 +137,13 @@ void AcquirePage::reset()
 {
     m_phase->setText(tr("Starting"));
     m_map->clear();
+    const bool col = isCollectionMode(m_ctx->settings.mode);
+    m_mapBox->setVisible(!col);
+    m_itemBox->setVisible(col);
+    m_itemBar->setValue(0);
+    m_current->setText(QStringLiteral(" "));
+    m_badCaption->setText(col ? tr("Files skipped") : tr("Unreadable sectors"));
+    m_cancel->setText(col ? tr("Cancel collection") : tr("Cancel acquisition"));
     for (QLabel *l : {m_percent, m_done, m_speed, m_elapsed, m_eta})
         l->setText(QStringLiteral("-"));
     m_bad->setText(QStringLiteral("0"));
@@ -128,23 +153,34 @@ void AcquirePage::reset()
     m_startMs = QDateTime::currentMSecsSinceEpoch();
 }
 
-void AcquirePage::attach(AcquisitionEngine *engine)
+void AcquirePage::attach(EngineBase *engine)
 {
     reset();
-    connect(engine, &AcquisitionEngine::phaseChanged, this, &AcquirePage::onPhase);
-    connect(engine, &AcquisitionEngine::progress, this, &AcquirePage::onProgress);
-    connect(engine, &AcquisitionEngine::badSectorsChanged, this, &AcquirePage::onBadSectors);
-    connect(engine, &AcquisitionEngine::logLine, this, &AcquirePage::onLog);
+    connect(engine, &EngineBase::phaseChanged, this, &AcquirePage::onPhase);
+    connect(engine, &EngineBase::progress, this, &AcquirePage::onProgress);
+    connect(engine, &EngineBase::badSectorsChanged, this, &AcquirePage::onBadSectors);
+    connect(engine, &EngineBase::itemProgress, this, &AcquirePage::onItem);
+    connect(engine, &EngineBase::logLine, this, &AcquirePage::onLog);
+}
+
+void AcquirePage::onItem(const QString &current, int done, int total, int failed)
+{
+    m_itemBar->setValue(total ? int(qint64(done) * 1000 / total) : 0);
+    const QString name = QDir::toNativeSeparators(current);
+    m_current->setText(current.isEmpty() ? tr("%1 of %2 files").arg(done).arg(total)
+                                         : tr("%1 of %2  ·  %3").arg(done + 1).arg(total)
+                                               .arg(m_current->fontMetrics().elidedText(name, Qt::ElideMiddle, qMax(200, m_current->width() - 140))));
+    onBadSectors(quint64(failed));
 }
 
 void AcquirePage::onPhase(int phase, const QString &label)
 {
     m_phase->setText(label);
-    if (phase == AcquisitionEngine::Verifying) {
+    if (phase == EngineBase::Verifying) {
         m_percent->setText(QStringLiteral("0.0 %"));
         m_startMs = QDateTime::currentMSecsSinceEpoch();
     }
-    if (phase >= AcquisitionEngine::Reporting)
+    if (phase >= EngineBase::Reporting)
         m_cancel->setEnabled(false);
 }
 
@@ -197,14 +233,15 @@ FinishPage::FinishPage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, pa
     m_banner->setTextFormat(Qt::RichText);
     lay->addWidget(m_banner);
 
-    auto *mb = new QGroupBox(tr("Sector map"));
-    auto *mbl = new QVBoxLayout(mb);
+    m_mapBox = new QGroupBox(tr("Sector map"));
+    auto *mbl = new QVBoxLayout(m_mapBox);
     m_map = new SectorMapWidget;
     m_map->setMinimumHeight(170);
     mbl->addWidget(m_map);
-    lay->addWidget(mb, 2);
+    lay->addWidget(m_mapBox, 2);
 
     auto *hb = new QGroupBox(tr("Hashes"));
+    m_hashBox = hb;
     auto *hl = new QVBoxLayout(hb);
     // Algorithm | acquisition hash | verification result (the re-read hash is
     // shown only when it differs, keeping SHA-256 rows readable).
@@ -220,6 +257,7 @@ FinishPage::FinishPage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, pa
     m_hashes->verticalHeader()->setDefaultSectionSize(34);
     m_hashes->setFixedHeight(46 + 3 * 34);   // header + MD5/SHA-1/SHA-256, never squeezed
     hl->addWidget(m_hashes);
+    hb->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);   // never stretched
     lay->addWidget(hb);
 
     auto *fb = new QGroupBox(tr("Output files"));
@@ -228,7 +266,7 @@ FinishPage::FinishPage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, pa
     m_files->setReadOnly(true);
     m_files->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     fl->addWidget(m_files);
-    fb->setMaximumHeight(150);
+    fb->setMinimumHeight(130);
     lay->addWidget(fb, 1);
 
     auto *bar = new QHBoxLayout;
@@ -271,8 +309,21 @@ FinishPage::FinishPage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, pa
 void FinishPage::enterPage()
 {
     const AcquisitionResult &r = m_ctx->result;
+    const bool col = isCollectionMode(m_ctx->settings.mode);
+    m_mapBox->setVisible(!col);
+    m_hashBox->setTitle(col ? tr("Container hashes") : tr("Hashes"));
     QString level, html;
-    if (r.cancelled) {
+    if (col && r.success && (!r.verifyPerformed || r.verifyPassed)) {
+        level = (r.filesFailed || !r.verifyPerformed) ? QStringLiteral("warn") : QStringLiteral("good");
+        html = r.verifyPerformed ? tr("<b>Collection complete and verified.</b> Every file matches its manifest hash.")
+                                 : tr("<b>Collection complete.</b> The container was not verified.");
+        html += tr("<br>%1 files (%2) in %3").arg(r.filesCollected).arg(formatBytes(r.bytesAcquired))
+                    .arg(formatDuration(r.started.secsTo(r.finished)));
+        if (r.filesRaw)
+            html += tr(" · %1 read via raw NTFS").arg(r.filesRaw);
+        if (r.filesFailed)
+            html += tr("<br><b>%1 file(s) could not be collected</b> - listed below, in the manifest and in the report.").arg(r.filesFailed);
+    } else if (r.cancelled) {
         level = QStringLiteral("bad");
         html = tr("<b>Acquisition cancelled.</b> The image is incomplete and must not be used as evidence.");
     } else if (!r.success) {
@@ -289,7 +340,7 @@ void FinishPage::enterPage()
         level = QStringLiteral("warn");
         html = tr("<b>Acquisition complete.</b> The image was not verified.");
     }
-    if (r.success) {
+    if (r.success && !col) {
         const qint64 secs = r.started.secsTo(r.finished);
         html += tr("<br>%1 in %2").arg(formatBytes(r.bytesAcquired), formatDuration(secs));
         if (!r.readErrors.isEmpty())
@@ -309,11 +360,11 @@ void FinishPage::enterPage()
     for (int i = 0; r.success && i < rows.size(); ++i) {
         const Row &row = rows[i];
         QString res = tr("not verified");
-        QColor color(0x8b, 0x9b, 0xb0);
+        QColor color = themeColor(QStringLiteral("secondary"));
         if (r.verifyPerformed) {
             const bool match = row.acq == row.ver;
             res = match ? tr("✓ MATCH") : tr("✗ MISMATCH  (image: %1)").arg(row.ver.isEmpty() ? tr("unreadable") : row.ver);
-            color = match ? QColor(0x3f, 0xb9, 0x50) : QColor(0xf8, 0x51, 0x49);
+            color = match ? themeColor(QStringLiteral("success")) : themeColor(QStringLiteral("danger"));
         }
         const QStringList cells = {row.alg, row.acq, res};
         for (int c = 0; c < 3; ++c) {
@@ -332,6 +383,12 @@ void FinishPage::enterPage()
     for (const QString &p : {r.sidecarPath, r.reportPdfPath, r.reportHtmlPath, r.mapfilePath, r.sectorMapImagePath, r.logPath})
         if (!p.isEmpty() && QFileInfo::exists(p))
             files << p;
+    if (!r.failedItems.isEmpty()) {
+        files << QString() << tr("Not collected:");
+        files << r.failedItems.mid(0, 100);
+        if (r.failedItems.size() > 100)
+            files << tr("... %1 more in the manifest").arg(r.failedItems.size() - 100);
+    }
     if (!r.warnings.isEmpty())
         files << QString() << tr("Warnings:") << r.warnings;
     m_files->setPlainText(files.join(QLatin1Char('\n')));

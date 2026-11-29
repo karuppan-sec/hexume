@@ -101,6 +101,16 @@ QString compressionName(Compression c)
     return {};
 }
 
+QString modeName(AcquisitionMode m)
+{
+    switch (m) {
+    case AcquisitionMode::PhysicalDisk: return QStringLiteral("Full disk image");
+    case AcquisitionMode::Logical:      return QStringLiteral("Targeted logical image");
+    case AcquisitionMode::Artifacts:    return QStringLiteral("Windows artifact collection");
+    }
+    return {};
+}
+
 QString sanitizeFileName(const QString &name)
 {
     QString s = name.trimmed();
