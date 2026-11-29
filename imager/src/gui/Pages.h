@@ -5,6 +5,7 @@
 
 #include <QWidget>
 
+#include <memory>
 #include <optional>
 
 class QCheckBox;
@@ -21,6 +22,8 @@ class QTextBrowser;
 namespace dfir {
 
 class AcquisitionEngine;
+class SectorMap;
+class SectorMapWidget;
 
 // State shared by all pages.
 struct WizardContext {
@@ -28,6 +31,7 @@ struct WizardContext {
     QVector<DeviceInfo> disks;                  // last enumeration
     std::optional<DeviceInfo> destinationDisk;  // disk holding the destination folder
     AcquisitionResult result;
+    std::shared_ptr<SectorMap> map;             // sector map of the last acquisition
 };
 
 class WizardPage : public QWidget {
@@ -147,6 +151,8 @@ public:
     QString subtitle() const override { return tr("Do not disconnect the source or destination drive."); }
     void attach(AcquisitionEngine *engine);
     void reset();
+    void setMap(std::shared_ptr<SectorMap> map);
+    void stopLive();
 
 signals:
     void cancelRequested();
@@ -159,7 +165,8 @@ private slots:
 
 private:
     QLabel *m_phase;
-    QProgressBar *m_bar;
+    SectorMapWidget *m_map;
+    QLabel *m_percent;
     QLabel *m_done;
     QLabel *m_speed;
     QLabel *m_elapsed;
@@ -184,6 +191,7 @@ signals:
 
 private:
     QLabel *m_banner;
+    SectorMapWidget *m_map;
     QTableWidget *m_hashes;
     QPlainTextEdit *m_files;
     QPushButton *m_openPdf;

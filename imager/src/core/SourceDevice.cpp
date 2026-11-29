@@ -1,6 +1,12 @@
 #include "SourceDevice.h"
 
 #include <QFile>
+#include <QVector>
+
+#ifdef DFIR_FAULT_INJECTION
+#  include <chrono>
+#  include <thread>
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +29,56 @@
 #endif
 
 namespace dfir {
+
+#ifdef DFIR_FAULT_INJECTION
+// TEST BUILDS ONLY (engine_test / gui_snapshot). Never compiled into the app.
+//   DFIR_TEST_BAD=lba:count,...    sectors that always fail
+//   DFIR_TEST_FLAKY=lba:count,...  fail in block reads, succeed sector by sector
+//   DFIR_TEST_DELAY_MS=n           sleep n ms per block read
+//   DFIR_TEST_SLOW_LBA=lba:ms,...  block reads covering lba take an extra ms
+namespace {
+struct FaultRange { quint64 first, count; };
+QVector<FaultRange> parseRanges(const char *var)
+{
+    QVector<FaultRange> out;
+    for (const QString &part : QString::fromLocal8Bit(qgetenv(var)).split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const auto kv = part.split(QLatin1Char(':'));
+        if (kv.size() == 2)
+            out.push_back({kv[0].toULongLong(), kv[1].toULongLong()});
+    }
+    return out;
+}
+bool overlaps(const QVector<FaultRange> &rs, quint64 offset, quint32 length)
+{
+    const quint64 s0 = offset / 512, s1 = (offset + length + 511) / 512;
+    for (const auto &r : rs)
+        if (r.first < s1 && r.first + r.count > s0)
+            return true;
+    return false;
+}
+// Returns true if the read must fail.
+bool injectFault(quint64 offset, quint32 length)
+{
+    static const auto bad = parseRanges("DFIR_TEST_BAD");
+    static const auto flaky = parseRanges("DFIR_TEST_FLAKY");
+    static const auto slow = parseRanges("DFIR_TEST_SLOW_LBA");
+    static const int delay = qEnvironmentVariableIntValue("DFIR_TEST_DELAY_MS");
+    const bool blockRead = length > 4096;
+    if (blockRead && delay > 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    if (blockRead)
+        for (const auto &r : slow)
+            if (overlaps({{r.first, 1}}, offset, length))
+                std::this_thread::sleep_for(std::chrono::milliseconds(r.count));
+    return overlaps(bad, offset, length) || (blockRead && overlaps(flaky, offset, length));
+}
+} // namespace
+#  ifdef _WIN32
+#    define DFIR_INJECTED_ERROR 23 /* ERROR_CRC */
+#  else
+#    define DFIR_INJECTED_ERROR EIO
+#  endif
+#endif
 
 // ---------------------------------------------------------------------------
 AlignedBuffer::AlignedBuffer(size_t size, size_t alignment) : m_size(size)
@@ -115,6 +171,13 @@ bool SourceDevice::isOpen() const { return m_handle != nullptr; }
 
 qint64 SourceDevice::readAt(quint64 offset, char *buffer, quint32 length, int *osError)
 {
+#ifdef DFIR_FAULT_INJECTION
+    if (injectFault(offset, length)) {
+        if (osError)
+            *osError = DFIR_INJECTED_ERROR;
+        return -1;
+    }
+#endif
     OVERLAPPED ov{};
     ov.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFull);
     ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
@@ -200,6 +263,13 @@ bool SourceDevice::isOpen() const { return m_fd >= 0; }
 
 qint64 SourceDevice::readAt(quint64 offset, char *buffer, quint32 length, int *osError)
 {
+#ifdef DFIR_FAULT_INJECTION
+    if (injectFault(offset, length)) {
+        if (osError)
+            *osError = DFIR_INJECTED_ERROR;
+        return -1;
+    }
+#endif
     size_t done = 0;
     while (done < length) {
         const ssize_t r = ::pread(m_fd, buffer + done, length - done, off_t(offset + done));

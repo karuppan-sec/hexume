@@ -58,25 +58,35 @@ set(CORE_SOURCES
     src/core/CaseRecord.h           src/core/CaseRecord.cpp
     src/core/ReportGenerator.h      src/core/ReportGenerator.cpp
     src/core/AcquisitionEngine.h    src/core/AcquisitionEngine.cpp
+    src/core/SectorMap.h            src/core/SectorMap.cpp
 )
 set(GUI_SOURCES
     src/gui/Pages.h src/gui/SetupPages.cpp src/gui/RunPages.cpp
     src/gui/MainWindow.h src/gui/MainWindow.cpp
     src/gui/Theme.h src/gui/Theme.cpp
+    src/gui/SectorMapWidget.h src/gui/SectorMapWidget.cpp
     resources/resources.qrc
 )
 
-# Core as a library so the CLI / tests can reuse it later.
-add_library(dfir_imager_core STATIC ${CORE_SOURCES})
-target_include_directories(dfir_imager_core PUBLIC src src/core ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_link_libraries(dfir_imager_core PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent)
-if(DFIR_WITH_LIBEWF)
-    target_compile_definitions(dfir_imager_core PUBLIC DFIR_HAVE_LIBEWF)
-    target_link_libraries(dfir_imager_core PUBLIC ${LIBEWF_TARGET})
-endif()
-if(WIN32)
-    target_compile_definitions(dfir_imager_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
-endif()
+# Core as a library so the CLI / tests can reuse it.
+function(dfir_add_core name)
+    add_library(${name} STATIC ${CORE_SOURCES})
+    target_include_directories(${name} PUBLIC src src/core ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    target_link_libraries(${name} PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent)
+    if(DFIR_WITH_LIBEWF)
+        target_compile_definitions(${name} PUBLIC DFIR_HAVE_LIBEWF)
+        target_link_libraries(${name} PUBLIC ${LIBEWF_TARGET})
+    endif()
+    if(WIN32)
+        target_compile_definitions(${name} PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+    endif()
+    if(MSVC)
+        target_compile_options(${name} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${name} PRIVATE -Wall -Wextra)
+    endif()
+endfunction()
+dfir_add_core(dfir_imager_core)
 
 if(WIN32)
     set(WIN_RES resources/imager.rc)
@@ -95,19 +105,21 @@ if(WIN32 AND DFIR_REQUIRE_ADMIN)
 endif()
 
 if(MSVC)
-    target_compile_options(dfir_imager_core PRIVATE /W4 /utf-8)
     target_compile_options(dfir-imager PRIVATE /W4 /utf-8)
 else()
-    target_compile_options(dfir_imager_core PRIVATE -Wall -Wextra)
     target_compile_options(dfir-imager PRIVATE -Wall -Wextra)
 endif()
 
 option(DFIR_BUILD_TESTS "Build the engine test and the GUI snapshot tool" OFF)
 if(DFIR_BUILD_TESTS)
+    # Test-only copy of the core with fault injection (DFIR_TEST_* env vars).
+    # The shipped dfir-imager never contains this code.
+    dfir_add_core(dfir_imager_core_fi)
+    target_compile_definitions(dfir_imager_core_fi PUBLIC DFIR_FAULT_INJECTION)
     add_executable(engine_test tests/engine_test.cpp)
-    target_link_libraries(engine_test PRIVATE dfir_imager_core)
+    target_link_libraries(engine_test PRIVATE dfir_imager_core_fi)
     qt_add_executable(gui_snapshot tests/gui_snapshot.cpp ${GUI_SOURCES})
-    target_link_libraries(gui_snapshot PRIVATE dfir_imager_core Qt6::Widgets)
+    target_link_libraries(gui_snapshot PRIVATE dfir_imager_core_fi Qt6::Widgets)
 endif()
 
 install(TARGETS dfir-imager RUNTIME DESTINATION bin)

@@ -135,6 +135,9 @@ QJsonObject CaseRecord::toJson(const AcquisitionSettings &s, const AcquisitionRe
     }
     acq[QStringLiteral("readErrors")] = errs;
     acq[QStringLiteral("badSectors")] = QString::number(r.badSectorCount());
+    acq[QStringLiteral("slowBlocks")] = QString::number(r.slowBlocks);
+    acq[QStringLiteral("ddrescueMapfile")] = QFileInfo(r.mapfilePath).fileName();
+    acq[QStringLiteral("sectorMapImage")] = QFileInfo(r.sectorMapImagePath).fileName();
     root[QStringLiteral("acquisition")] = acq;
 
     QJsonObject ver;

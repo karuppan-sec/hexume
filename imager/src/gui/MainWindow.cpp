@@ -4,6 +4,7 @@
 #include "core/DeviceEnumerator.h"
 #include "core/ImageWriter.h"
 #include "core/ReportGenerator.h"
+#include "core/SectorMap.h"
 #include "Version.h"
 
 #include <QApplication>
@@ -177,6 +178,8 @@ void MainWindow::goTo(int index)
     p->enterPage();
 }
 
+int MainWindow::currentPage() const { return m_stack->currentIndex(); }
+
 void MainWindow::next()
 {
     const int i = m_stack->currentIndex();
@@ -203,6 +206,11 @@ void MainWindow::startAcquisition()
     m_engine = engine;
     engine->moveToThread(m_thread);
     m_acquire->attach(engine);
+    m_ctx.map.reset();
+    connect(engine, &AcquisitionEngine::sectorMapReady, this, [this, engine] {
+        m_ctx.map = engine->sectorMap();   // engine lives until its thread finishes
+        m_acquire->setMap(m_ctx.map);
+    });
     connect(m_thread, &QThread::started, engine, &AcquisitionEngine::run);
     connect(engine, &AcquisitionEngine::finished, this, &MainWindow::onFinished);
     connect(m_thread, &QThread::finished, engine, &QObject::deleteLater);
@@ -213,6 +221,7 @@ void MainWindow::startAcquisition()
 void MainWindow::onFinished(const AcquisitionResult &result)
 {
     m_ctx.result = result;
+    m_acquire->stopLive();
     // PDF rendering needs the GUI thread.
     if (!result.reportPdfPath.isEmpty()) {
         QString err;

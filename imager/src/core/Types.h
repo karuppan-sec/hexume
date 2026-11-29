@@ -99,6 +99,7 @@ struct AcquisitionResult {
     quint64 bytesAcquired = 0;
     HashSet acquisitionHashes;      // hashes of the data read from the source
     QVector<ReadErrorRange> readErrors;
+    quint64 slowBlocks = 0;         // blocks that were slow or needed retries
     QVector<OutputFile> outputFiles;
 
     bool verifyPerformed = false;
@@ -118,6 +119,8 @@ struct AcquisitionResult {
     QString sidecarPath;
     QString reportHtmlPath;
     QString reportPdfPath;
+    QString mapfilePath;            // GNU ddrescue-compatible mapfile
+    QString sectorMapImagePath;     // PNG of the final sector map
 
     quint64 badSectorCount() const;
 };

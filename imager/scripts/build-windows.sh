@@ -25,8 +25,10 @@ cmake -S "${ROOT}" -B "${ROOT}/build/windows" -G Ninja -DCMAKE_BUILD_TYPE=Releas
 cmake --build "${ROOT}/build/windows"
 
 DIST="${ROOT}/dist/windows"
-rm -rf "${DIST}"
 mkdir -p "${DIST}"
+# Empty the folder rather than deleting it: an Explorer window or shell
+# sitting in dist/windows would otherwise make the build fail.
+find "${DIST:?}" -mindepth 1 -delete
 cp "${ROOT}/build/windows/dfir-imager.exe" "${DIST}/"
 
 # Qt plugins + libraries

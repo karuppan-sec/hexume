@@ -30,13 +30,20 @@ Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor.
 - **Hashing**: MD5 + SHA-1 (stored inside the E01) and optional SHA-256, computed in parallel with writing.
 - **Bad sectors**: failed blocks are re-read sector by sector with retries; unreadable sectors are zero-filled,
   logged, written to the E01 error table and listed in the report.
+- **Sector map** (replaces the progress bar): a live grid of the whole source. Grey = not read,
+  blue = reading, green = imaged, teal = verified, amber = slow or recovered after retries, red = contains
+  unreadable sectors. Hover a cell for its LBA range and block states. The final map is shown on the
+  Complete page, embedded in the HTML/PDF report, saved as `<name>.sectormap.png`, and exported as a
+  **GNU ddrescue mapfile** (`<name>.mapfile`) that opens in ddrescueview, UFS Explorer and other
+  ddrescue-compatible tools.
 - **Verification**: re-reads the finished image and compares MD5/SHA-1/SHA-256, the hashes stored in the E01,
   and the E01 chunk checksums.
 - **Safety checks**: refuses to write onto the source disk, warns about free space, never overwrites existing files.
 - **Outputs** next to the image:
   - `<name>.log`: UTC-timestamped audit log
   - `<name>.case.json` (+ `.sha256`): full machine-readable case record (read by the Processor later)
-  - `<name>.report.pdf` / `.report.html`: acquisition report with a sign-off block
+  - `<name>.report.pdf` / `.report.html`: acquisition report with sector map and a sign-off block
+  - `<name>.mapfile` (ddrescue format) and `<name>.sectormap.png`
 
 #### Where case fields are stored
 
@@ -89,6 +96,18 @@ Configure with `-DDFIR_BUILD_TESTS=ON` to build:
 - `engine_test <source> <outdir> <e01|e01v7|ex01|raw|rawsplit> [segmentMiB]`: headless acquisition plus
   verification of a file source. Exits 0 only if the image verifies.
 - `gui_snapshot <outdir>`: renders every wizard page to PNG without showing a window.
+- `gui_snapshot <outdir> live <source>`: runs a real acquisition through the GUI (off-screen) and captures
+  the live sector map mid-acquisition and the Complete page.
+
+Both test tools link a separate copy of the core built with `DFIR_FAULT_INJECTION`, which reads these
+environment variables. The shipped `dfir-imager` never contains this code.
+
+| Variable | Effect |
+|---|---|
+| `DFIR_TEST_BAD=lba:count,...` | sectors that always fail to read |
+| `DFIR_TEST_FLAKY=lba:count,...` | fail in block reads, succeed when retried sector by sector |
+| `DFIR_TEST_SLOW_LBA=lba:ms,...` | block reads covering `lba` take `ms` longer |
+| `DFIR_TEST_DELAY_MS=n` | every block read takes `n` ms (to watch the live map) |
 
 Results so far (96 MiB sample: random / zeros / text, Windows 11, libewf 20240506):
 
@@ -98,8 +117,10 @@ Results so far (96 MiB sample: random / zeros / text, Windows 11, libewf 2024050
 | E01 (EnCase 7) | pass | – |
 | Raw single / split | pass | segment sizes 40+40+16 MiB |
 | Ex01 | **fail** (data mismatch) | `ewfverify` reads a different SHA-256 → libewf issue, format disabled |
+| E01 with injected faults (44 bad sectors in 3 ranges, 1 flaky, 1 slow area) | pass | hashes equal an independent Python calculation of the zero-filled source; `ewfinfo` lists the 3 bad ranges; mapfile offsets exact; 2 slow/retried blocks |
 
-Not yet tested: a real physical disk as administrator/root, real bad sectors, cancel mid-acquisition, Linux build.
+Not yet tested: a real physical disk as administrator/root, a physically failing disk (only simulated faults
+so far), cancel mid-acquisition, Linux build.
 
 ### Roadmap (Imager)
 

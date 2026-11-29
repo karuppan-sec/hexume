@@ -5,11 +5,15 @@
 #include "AuditLog.h"
 #include "Types.h"
 
+#include <QMutex>
 #include <QObject>
 
 #include <atomic>
+#include <memory>
 
 namespace dfir {
+
+class SectorMap;
 
 // Output files (image, log, case record, reports) that already exist for these
 // settings. Acquisition refuses to start if this is non-empty.
@@ -26,6 +30,12 @@ public:
     // Thread-safe; may be called directly from the GUI thread.
     void cancel() { m_cancel = true; }
     const AcquisitionSettings &settings() const { return m_settings; }
+    // Live sector map (valid after sectorMapReady). Thread-safe.
+    std::shared_ptr<SectorMap> sectorMap() const
+    {
+        QMutexLocker lock(&m_mapMutex);
+        return m_map;
+    }
 
 public slots:
     void run();
@@ -34,6 +44,7 @@ signals:
     void phaseChanged(int phase, const QString &label);
     void progress(quint64 done, quint64 total, double bytesPerSecond);
     void badSectorsChanged(quint64 count);
+    void sectorMapReady();
     void logLine(const QString &line);
     void finished(const dfir::AcquisitionResult &result);
 
@@ -47,6 +58,8 @@ private:
     AcquisitionSettings m_settings;
     AuditLog m_log;
     std::atomic_bool m_cancel{false};
+    mutable QMutex m_mapMutex;
+    std::shared_ptr<SectorMap> m_map;
 
     // progress throttling / speed estimate
     qint64 m_lastEmitMs = 0;

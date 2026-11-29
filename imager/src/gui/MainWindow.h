@@ -24,6 +24,8 @@ public:
     // For tests / screenshots: direct access to wizard state and pages.
     WizardContext &context() { return m_ctx; }
     void showPage(int index) { goTo(index); }
+    int currentPage() const;
+    void startAcquisition();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -38,7 +40,6 @@ private:
     enum PageIndex { PSource, PDestination, PCase, PReview, PAcquire, PFinish };
     QWidget *buildHeader();
     void goTo(int index);
-    void startAcquisition();
     bool running() const { return m_thread != nullptr; }
 
     WizardContext m_ctx;

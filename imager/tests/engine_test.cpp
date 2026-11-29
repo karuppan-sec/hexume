@@ -1,18 +1,20 @@
 // Headless end-to-end test of the acquisition engine.
-//   engine_test <source-file> <output-dir> <format> [segmentMiB]
+//   engine_test <source-file> <output-dir> <format> [segmentMiB] [blockKiB]
+// In test builds, faults can be injected with DFIR_TEST_BAD / DFIR_TEST_FLAKY /
+// DFIR_TEST_SLOW_LBA / DFIR_TEST_DELAY_MS (see SourceDevice.cpp).
 //   format: e01 | e01v7 | ex01 | raw | rawsplit
 // Prints the result and exits 0 only if acquisition + verification passed.
 #include "core/AcquisitionEngine.h"
 #include "core/DeviceEnumerator.h"
 
-#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QTextStream>
 
 using namespace dfir;
 
 int main(int argc, char *argv[])
 {
-    QCoreApplication app(argc, argv);
+    QGuiApplication app(argc, argv);   // GUI app: the sector-map PNG needs fonts
     QTextStream out(stdout);
     if (argc < 4) {
         out << "usage: engine_test <source> <outdir> <e01|e01v7|ex01|raw|rawsplit> [segmentMiB]\n";
@@ -31,6 +33,8 @@ int main(int argc, char *argv[])
                                                 : ImageFormat::EwfEncase6;
     s.compression = Compression::Fast;
     s.segmentSizeBytes = quint64(argc > 4 ? QString::fromLocal8Bit(argv[4]).toULongLong() : 2048) * 1024 * 1024;
+    if (argc > 5)
+        s.blockSize = quint32(QString::fromLocal8Bit(argv[5]).toUInt() * 1024u);
     s.sha256 = true;
     s.verify = true;
     s.caseInfo.caseNumber = QStringLiteral("CASE-TEST-001");
@@ -52,6 +56,10 @@ int main(int argc, char *argv[])
     out << "acq md5=" << r.acquisitionHashes.md5 << " sha1=" << r.acquisitionHashes.sha1 << "\n";
     out << "acq sha256=" << r.acquisitionHashes.sha256 << "\n";
     out << "verify performed=" << r.verifyPerformed << " passed=" << r.verifyPassed << " msg=" << r.verifyMessage << "\n";
+    out << "bad sectors=" << r.badSectorCount() << " ranges=" << r.readErrors.size() << " slow blocks=" << r.slowBlocks << "\n";
+    for (const auto &e : r.readErrors)
+        out << "  bad range lba " << e.firstSector << " count " << e.sectorCount << "\n";
+    out << "mapfile=" << r.mapfilePath << "\nsectormap=" << r.sectorMapImagePath << "\n";
     out << "stored md5=" << r.storedMd5 << " sha1=" << r.storedSha1 << " crcErrors=" << r.checksumErrors << "\n";
     for (const auto &f : r.outputFiles)
         out << "file " << f.path << " " << f.sizeBytes << "\n";

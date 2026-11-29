@@ -2,6 +2,7 @@
 #include "Pages.h"
 
 #include "core/AcquisitionEngine.h"
+#include "SectorMapWidget.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -57,23 +58,26 @@ AcquirePage::AcquirePage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, 
     m_phase->setObjectName(QStringLiteral("phase"));
     lay->addWidget(m_phase);
 
-    m_bar = new QProgressBar;
-    m_bar->setRange(0, 1000);
-    m_bar->setTextVisible(true);
-    m_bar->setFormat(QStringLiteral("0.0 %"));
-    m_bar->setMinimumHeight(26);
-    lay->addWidget(m_bar);
+    // Sector map doubles as the progress indicator.
+    auto *mapBox = new QGroupBox(tr("Sector map"));
+    auto *ml = new QVBoxLayout(mapBox);
+    m_map = new SectorMapWidget;
+    m_map->setMinimumHeight(240);
+    ml->addWidget(m_map);
+    lay->addWidget(mapBox, 3);
 
     auto *stats = new QGroupBox;
     stats->setObjectName(QStringLiteral("statsCard"));
     auto *g = new QGridLayout(stats);
     g->setHorizontalSpacing(28);
+    m_percent = statValue();
     m_done = statValue();
     m_speed = statValue();
     m_elapsed = statValue();
     m_eta = statValue();
     m_bad = statValue();
-    const QList<QPair<QString, QLabel *>> cells = {{tr("Processed"), m_done},
+    const QList<QPair<QString, QLabel *>> cells = {{tr("Progress"), m_percent},
+                                                   {tr("Processed"), m_done},
                                                    {tr("Speed"), m_speed},
                                                    {tr("Elapsed"), m_elapsed},
                                                    {tr("Remaining"), m_eta},
@@ -91,6 +95,7 @@ AcquirePage::AcquirePage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, 
     m_log->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     m_log->setMaximumBlockCount(5000);
     ll->addWidget(m_log);
+    logBox->setMaximumHeight(190);
     lay->addWidget(logBox, 1);
 
     auto *bar = new QHBoxLayout;
@@ -113,9 +118,8 @@ AcquirePage::AcquirePage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, 
 void AcquirePage::reset()
 {
     m_phase->setText(tr("Starting"));
-    m_bar->setValue(0);
-    m_bar->setFormat(QStringLiteral("0.0 %"));
-    for (QLabel *l : {m_done, m_speed, m_elapsed, m_eta})
+    m_map->clear();
+    for (QLabel *l : {m_percent, m_done, m_speed, m_elapsed, m_eta})
         l->setText(QStringLiteral("-"));
     m_bad->setText(QStringLiteral("0"));
     m_bad->setProperty("alert", false);
@@ -137,7 +141,7 @@ void AcquirePage::onPhase(int phase, const QString &label)
 {
     m_phase->setText(label);
     if (phase == AcquisitionEngine::Verifying) {
-        m_bar->setValue(0);
+        m_percent->setText(QStringLiteral("0.0 %"));
         m_startMs = QDateTime::currentMSecsSinceEpoch();
     }
     if (phase >= AcquisitionEngine::Reporting)
@@ -147,13 +151,23 @@ void AcquirePage::onPhase(int phase, const QString &label)
 void AcquirePage::onProgress(quint64 done, quint64 total, double bps)
 {
     const double frac = total ? double(done) / double(total) : 0.0;
-    m_bar->setValue(int(frac * 1000.0));
-    m_bar->setFormat(QStringLiteral("%1 %").arg(frac * 100.0, 0, 'f', 1));
+    m_percent->setText(QStringLiteral("%1 %").arg(frac * 100.0, 0, 'f', 1));
     m_done->setText(QStringLiteral("%1 / %2").arg(formatBytes(done), formatBytes(total)));
     m_speed->setText(bps > 0 ? QStringLiteral("%1/s").arg(formatBytes(quint64(bps))) : QStringLiteral("-"));
     const qint64 elapsed = (QDateTime::currentMSecsSinceEpoch() - m_startMs) / 1000;
     m_elapsed->setText(formatDuration(elapsed));
     m_eta->setText(bps > 0 && total > done ? formatDuration(qint64(double(total - done) / bps)) : QStringLiteral("-"));
+}
+
+void AcquirePage::setMap(std::shared_ptr<SectorMap> map)
+{
+    m_map->setMap(std::move(map));
+    m_map->setLive(true);
+}
+
+void AcquirePage::stopLive()
+{
+    m_map->setLive(false);   // final repaint, then stop polling
 }
 
 void AcquirePage::onBadSectors(quint64 count)
@@ -183,6 +197,13 @@ FinishPage::FinishPage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, pa
     m_banner->setTextFormat(Qt::RichText);
     lay->addWidget(m_banner);
 
+    auto *mb = new QGroupBox(tr("Sector map"));
+    auto *mbl = new QVBoxLayout(mb);
+    m_map = new SectorMapWidget;
+    m_map->setMinimumHeight(170);
+    mbl->addWidget(m_map);
+    lay->addWidget(mb, 2);
+
     auto *hb = new QGroupBox(tr("Hashes"));
     auto *hl = new QVBoxLayout(hb);
     // Algorithm | acquisition hash | verification result (the re-read hash is
@@ -196,7 +217,8 @@ FinishPage::FinishPage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, pa
     m_hashes->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_hashes->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     m_hashes->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    m_hashes->setMaximumHeight(150);
+    m_hashes->verticalHeader()->setDefaultSectionSize(34);
+    m_hashes->setFixedHeight(46 + 3 * 34);   // header + MD5/SHA-1/SHA-256, never squeezed
     hl->addWidget(m_hashes);
     lay->addWidget(hb);
 
@@ -206,6 +228,7 @@ FinishPage::FinishPage(WizardContext *ctx, QWidget *parent) : WizardPage(ctx, pa
     m_files->setReadOnly(true);
     m_files->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     fl->addWidget(m_files);
+    fb->setMaximumHeight(150);
     lay->addWidget(fb, 1);
 
     auto *bar = new QHBoxLayout;
@@ -259,7 +282,8 @@ void FinishPage::enterPage()
         level = QStringLiteral("bad");
         html = tr("<b>Verification failed.</b><br>%1").arg(r.verifyMessage.toHtmlEscaped());
     } else if (r.verifyPerformed) {
-        level = QStringLiteral("good");
+        // Verified, but unreadable sectors still deserve attention -> amber.
+        level = r.readErrors.isEmpty() ? QStringLiteral("good") : QStringLiteral("warn");
         html = tr("<b>Acquisition complete and verified.</b> All hashes match.");
     } else {
         level = QStringLiteral("warn");
@@ -305,12 +329,14 @@ void FinishPage::enterPage()
     QStringList files;
     for (const auto &f : r.outputFiles)
         files << QStringLiteral("%1   (%2)").arg(f.path, formatBytes(f.sizeBytes));
-    for (const QString &p : {r.sidecarPath, r.reportPdfPath, r.reportHtmlPath, r.logPath})
+    for (const QString &p : {r.sidecarPath, r.reportPdfPath, r.reportHtmlPath, r.mapfilePath, r.sectorMapImagePath, r.logPath})
         if (!p.isEmpty() && QFileInfo::exists(p))
             files << p;
     if (!r.warnings.isEmpty())
         files << QString() << tr("Warnings:") << r.warnings;
     m_files->setPlainText(files.join(QLatin1Char('\n')));
+    m_map->setMap(m_ctx->map);
+    m_map->setLive(false);
     m_openPdf->setEnabled(QFileInfo::exists(r.reportPdfPath));
     m_openHtml->setEnabled(QFileInfo::exists(r.reportHtmlPath));
 }

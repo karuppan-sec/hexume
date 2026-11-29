@@ -5,6 +5,7 @@
 #include "ImageWriter.h"
 #include "MultiHasher.h"
 #include "ReportGenerator.h"
+#include "SectorMap.h"
 #include "SourceDevice.h"
 #include "Version.h"
 
@@ -12,6 +13,9 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QImage>
+#include <QMutexLocker>
 
 #include <condition_variable>
 #include <cstring>
@@ -66,6 +70,8 @@ QStringList existingOutputFiles(const AcquisitionSettings &s)
         base + QStringLiteral(".case.json"),
         base + QStringLiteral(".report.html"),
         base + QStringLiteral(".report.pdf"),
+        base + QStringLiteral(".mapfile"),
+        base + QStringLiteral(".sectormap.png"),
     };
     for (const QString &c : candidates)
         if (QFileInfo::exists(c))
@@ -200,6 +206,15 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
     if (block == 0)
         block = 1024u * 1024u;
 
+    // Live sector map shared with the GUI (one cell state per read block).
+    {
+        auto map = std::make_shared<SectorMap>(size, block, ss);
+        QMutexLocker lock(&m_mapMutex);
+        m_map = map;
+    }
+    emit sectorMapReady();
+    SectorMap &map = *m_map;
+
     constexpr int kSlots = 4;
     std::vector<AlignedBuffer> buffers;
     for (int i = 0; i < kSlots; ++i) {
@@ -211,7 +226,7 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
         }
     }
 
-    struct Filled { int slot; quint64 offset; quint32 length; };
+    struct Filled { int slot; quint64 offset; quint32 length; SectorMap::State state; };
     std::mutex mtx;
     std::condition_variable cv;
     std::deque<int> freeSlots;
@@ -235,11 +250,15 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
             for (const auto &r : errors)
                 total += r.sectorCount;
         }
+        map.addBadSector();
         emit badSectorsChanged(total);
     };
+    std::atomic<quint64> slowBlocks{0};
 
     std::thread reader([&]() {
         quint64 offset = 0;
+        double emaMs = 0;           // typical block read time, for "slow" detection
+        quint64 blocksRead = 0;
         while (offset < size && !stop && !m_cancel) {
             int slot = -1;
             {
@@ -252,9 +271,22 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
             }
             char *buf = buffers[size_t(slot)].data();
             const quint32 len = quint32(qMin<quint64>(block, size - offset));
+            const quint64 blockIndex = offset / block;
+            map.setBlock(blockIndex, SectorMap::Reading);
+            SectorMap::State outcome = SectorMap::Ok;
             int osErr = 0;
+            QElapsedTimer readTimer;
+            readTimer.start();
             const qint64 r = src.readAt(offset, buf, len, &osErr);
-            if (r != qint64(len)) {
+            const double ms = double(readTimer.nsecsElapsed()) / 1e6;
+            if (r == qint64(len)) {
+                // Slow = much slower than usual: an early sign of a failing drive.
+                if (blocksRead > 8 && ms > 250.0 && ms > 6.0 * emaMs)
+                    outcome = SectorMap::Slow;
+                else
+                    emaMs = blocksRead == 0 ? ms : 0.9 * emaMs + 0.1 * ms;
+                ++blocksRead;
+            } else {
                 if (r < 0 && isFatalDeviceError(osErr)) {
                     fatalReadError = QStringLiteral("Source device lost at offset %1: %2")
                                          .arg(offset).arg(SourceDevice::osErrorString(osErr));
@@ -273,12 +305,17 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
                     if (!good) {
                         std::memset(buf + pos, 0, n);
                         recordBadSector((offset + pos) / ss);
+                        outcome = SectorMap::Bad;
                     }
                 }
+                if (outcome != SectorMap::Bad)
+                    outcome = SectorMap::Slow;      // recovered only after retries
             }
+            if (outcome == SectorMap::Slow)
+                ++slowBlocks;
             {
                 std::lock_guard<std::mutex> lk(mtx);
-                filled.push_back({slot, offset, len});
+                filled.push_back({slot, offset, len, outcome});
             }
             cv.notify_all();
             offset += len;
@@ -311,6 +348,7 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
             break;
         }
         written += f.length;
+        map.setBlock(f.offset / block, f.state);   // "imaged" only once written
         {
             std::lock_guard<std::mutex> lk(mtx);
             freeSlots.push_back(f.slot);
@@ -327,6 +365,7 @@ bool AcquisitionEngine::acquire(AcquisitionResult &res)
 
     res.bytesAcquired = written;
     res.readErrors = errors;
+    res.slowBlocks = slowBlocks;
 
     if (m_cancel) {
         res.cancelled = true;
@@ -379,7 +418,11 @@ void AcquisitionEngine::verify(AcquisitionResult &res, const QString &firstSegme
     res.verifyStarted = QDateTime::currentDateTimeUtc();
     m_windowStartMs = 0;
     const VerifyOutcome v = ImageVerifier::verify(firstSegment, m_settings.format, m_settings.sha256, m_cancel,
-                                                  [this](quint64 d, quint64 t) { emitProgress(d, t); });
+                                                  [this](quint64 d, quint64 t) {
+                                                      if (auto m = sectorMap())
+                                                          m->setVerifiedBytes(d);
+                                                      emitProgress(d, t);
+                                                  });
     res.verifyFinished = QDateTime::currentDateTimeUtc();
     res.verifyHashes = v.hashes;
     res.storedMd5 = v.storedMd5;
@@ -420,6 +463,30 @@ void AcquisitionEngine::writeRecords(AcquisitionResult &res)
 {
     const QString base = QDir(m_settings.destinationDir).filePath(m_settings.baseName);
     QString err;
+    // Sector map: ddrescue mapfile + PNG (QImage painting is safe off the GUI thread).
+    if (auto map = sectorMap()) {
+        res.mapfilePath = QDir::toNativeSeparators(base + QStringLiteral(".mapfile"));
+        if (writeDdrescueMapfile(res.mapfilePath, map->totalBytes(), map->sectorSize(), res.bytesAcquired, res.readErrors,
+                                 res.started, res.success, &err))
+            m_log.write(QStringLiteral("ddrescue mapfile written: %1").arg(res.mapfilePath));
+        else {
+            m_log.write(QStringLiteral("WARNING: ") + err);
+            res.mapfilePath.clear();
+        }
+        // Text rendering into a QImage needs a QGuiApplication (fonts).
+        const bool canRender = qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr;
+        res.sectorMapImagePath = canRender ? QDir::toNativeSeparators(base + QStringLiteral(".sectormap.png")) : QString();
+        const QString caption = QStringLiteral("Source %1 (%2 bytes)  ·  %3 bad sector(s)  ·  %4 slow / retried block(s)")
+                                    .arg(formatBytes(map->totalBytes()))
+                                    .arg(map->totalBytes())
+                                    .arg(res.badSectorCount())
+                                    .arg(res.slowBlocks);
+        if (canRender && !sectormap::renderImage(*map, QSize(1600, 620), true, caption).save(res.sectorMapImagePath)) {
+            m_log.write(QStringLiteral("WARNING: could not save ") + res.sectorMapImagePath);
+            res.sectorMapImagePath.clear();
+        }
+    }
+
     res.sidecarPath = QDir::toNativeSeparators(base + QStringLiteral(".case.json"));
     if (CaseRecord::write(res.sidecarPath, m_settings, res, &err))
         m_log.write(QStringLiteral("Case record written: %1 (SHA-256 %2)").arg(res.sidecarPath, CaseRecord::sha256OfFile(res.sidecarPath)));

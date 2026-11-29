@@ -5,6 +5,8 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
+#include <QUrl>
 #include <QJsonObject>
 #include <QPageLayout>
 #include <QPageSize>
@@ -130,7 +132,17 @@ QString ReportGenerator::html(const AcquisitionSettings &s, const AcquisitionRes
                      + row(QStringLiteral("Duration"), esc(QStringLiteral("%1  (avg %2 MB/s)").arg(formatDuration(secs)).arg(mbps, 0, 'f', 1)))
                      + row(QStringLiteral("Bytes acquired"), esc(QString::number(r.bytesAcquired)))
                      + row(QStringLiteral("Read retries per sector"), esc(QString::number(s.readRetries)))
-                     + row(QStringLiteral("Unreadable sectors"), esc(QString::number(r.badSectorCount()))));
+                     + row(QStringLiteral("Unreadable sectors"), esc(QString::number(r.badSectorCount())))
+                     + row(QStringLiteral("Slow / retried blocks"), esc(QString::number(r.slowBlocks))));
+    if (!r.sectorMapImagePath.isEmpty()) {
+        const QString img = QFileInfo(r.sectorMapImagePath).fileName().toHtmlEscaped();
+        h += QStringLiteral("<h2>Sector map</h2><p><img src='%1' width='640'></p>"
+                            "<p style='color:#5b6b7f'>Each cell covers an equal share of the source. Green: imaged, "
+                            "teal: imaged and verified, amber: slow or recovered after retries, red: contains unreadable "
+                            "sectors, grey: not read. The same map is saved as a GNU ddrescue mapfile "
+                            "(<span class='mono'>%2</span>) for ddrescueview and similar tools.</p>")
+                 .arg(img, QFileInfo(r.mapfilePath).fileName().toHtmlEscaped());
+    }
 
     QString hashRows;
     auto hashRow = [&](const QString &alg, const QString &acq, const QString &ver) {
@@ -215,6 +227,9 @@ bool ReportGenerator::writePdf(const QString &path, const AcquisitionSettings &s
     pdf.setCreator(QStringLiteral("%1 %2").arg(QStringLiteral(DFIR_APP_NAME), QStringLiteral(DFIR_VERSION_STRING)));
 
     QTextDocument doc;
+    if (!r.sectorMapImagePath.isEmpty())
+        doc.addResource(QTextDocument::ImageResource, QUrl(QFileInfo(r.sectorMapImagePath).fileName()),
+                        QImage(r.sectorMapImagePath));
     doc.setHtml(html(s, r));
     doc.print(&pdf); // paginates to the writer's page layout
     if (!QFileInfo::exists(path)) {

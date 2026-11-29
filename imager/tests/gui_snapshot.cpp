@@ -1,5 +1,8 @@
 // Renders every wizard page to PNG without showing a window.
-//   gui_snapshot <output-dir>
+//   gui_snapshot <output-dir>                  demo data on every page
+//   gui_snapshot <output-dir> live <source>    runs a real acquisition of <source>
+//                                              and captures the live sector map
+#include "core/SectorMap.h"
 #include "core/DeviceEnumerator.h"
 #include "gui/MainWindow.h"
 #include "gui/Theme.h"
@@ -8,6 +11,7 @@
 #include <QDir>
 #include <QPixmap>
 #include <QTextStream>
+#include <QTimer>
 
 using namespace dfir;
 
@@ -23,8 +27,46 @@ int main(int argc, char *argv[])
 
     MainWindow w;
     w.setAttribute(Qt::WA_DontShowOnScreen);
-    w.resize(1280, 820);
+    w.resize(1280, 900);
     w.show();
+    QTextStream out(stdout);
+
+    if (argc > 3 && QString::fromLatin1(argv[2]) == QLatin1String("live")) {
+        WizardContext &c = w.context();
+        c.settings.source = DeviceEnumerator::describeImageFile(QString::fromLocal8Bit(argv[3]));
+        c.settings.destinationDir = QDir(outDir).filePath(QStringLiteral("live_image"));
+        c.settings.baseName = QStringLiteral("live_test");
+        c.settings.blockSize = 256u * 1024u;          // many cells for a small sample
+        c.settings.segmentSizeBytes = 64ull * 1024 * 1024;
+        c.settings.caseInfo = {QStringLiteral("2026-CYB-0142"), QStringLiteral("EV-002"), QStringLiteral("A. Investigator"),
+                               QStringLiteral("ACME Trading Pvt Ltd"), QStringLiteral("Simulated failing disk"),
+                               QStringLiteral("Fault-injection test"), QStringLiteral("WD-WX12A3456789"), QStringLiteral("WDC WD40EZAZ 4TB")};
+        w.startAcquisition();
+        bool midShot = false;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, [&] {
+            auto map = c.map;
+            if (!midShot && map) {
+                const auto n = map->counts();
+                const double done = double(n.ok + n.slow + n.bad) / double(map->blockCount());
+                if (done > 0.55) {
+                    midShot = true;
+                    const QString f = QDir(outDir).filePath(QStringLiteral("live-acquiring.png"));
+                    out << (w.grab().save(f) ? "saved " : "FAILED ") << f << Qt::endl;
+                }
+            }
+            if (w.currentPage() == 5) {
+                app.processEvents();
+                const QString f = QDir(outDir).filePath(QStringLiteral("live-complete.png"));
+                out << (w.grab().save(f) ? "saved " : "FAILED ") << f << Qt::endl;
+                out << "success=" << c.result.success << " verified=" << c.result.verifyPassed
+                    << " bad=" << c.result.badSectorCount() << " slow=" << c.result.slowBlocks << Qt::endl;
+                app.quit();
+            }
+        });
+        poll.start(50);
+        return app.exec();
+    }
 
     // Demo state so later pages have content.
     WizardContext &c = w.context();
@@ -59,7 +101,6 @@ int main(int argc, char *argv[])
                      {QStringLiteral("E:\\Cases\\2026-CYB-0142\\EV-001_Samsung870.E02"), 1873741824ull}};
 
     const char *names[] = {"1-source", "2-destination", "3-case", "4-review", "5-acquire", "6-complete"};
-    QTextStream out(stdout);
     for (int i = 0; i < 6; ++i) {
         w.showPage(i);
         app.processEvents();
