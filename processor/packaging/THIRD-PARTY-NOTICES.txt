@@ -1,4 +1,4 @@
-DFIR Processor 0.2.1 - third-party components
+DFIR Processor 0.2.2 - third-party components
 =============================================
 
 This package bundles the following components. Each remains under its own

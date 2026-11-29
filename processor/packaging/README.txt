@@ -1,4 +1,4 @@
-DFIR Processor 0.2.1 for Windows (x64)
+DFIR Processor 0.2.2 for Windows (x64)
 ======================================
 
 Run dfir-processor.exe. Keep all files of this folder together.
@@ -37,6 +37,13 @@ Virtual Machine (boot the image in Hyper-V)
   first launch also installs the Arsenal Image Mounter driver. Signing in
   needs a password of an account on the imaged system.
 
+Artifacts
+  Results are grouped by category. Event logs are listed per log (Security,
+  System, PowerShell, RDP, Task Scheduler, Defender, ...) plus "All event
+  logs"; search and Export CSV work within the selected log. Search
+  highlights the cells that contain the text and, on the right, the text in
+  every field of the selected record.
+
 Logs (for troubleshooting)
   %LOCALAPPDATA%\DFIR-Suite\DFIR Processor\logs\dfir-processor.log
   Every action and every error with full details. Settings > Logging has
@@ -48,7 +55,7 @@ Logs (for troubleshooting)
 Check an installation (writes a JSON report):
     dfir-processor.exe --self-test report.json [--evidence image.E01]
 
-Known limits in 0.2.1
+Known limits in 0.2.2
 - Not yet validated end to end on an E01 of a Windows system disk. Tested
   on a real 16 GB multi-segment E01 of a USB stick (FAT32, no Windows),
   triage folders and collections with genuine LNK files, YARA test rules,
