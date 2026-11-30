@@ -106,6 +106,11 @@ class SettingsPage(QWidget):
         self._refresh_aim()
         self.state.caseChanged.emit()
 
+    def retheme(self):
+        """Light / dark switched: redraw the coloured status dots."""
+        self._refresh()
+        self._refresh_aim()
+
     def _refresh_aim(self):
         a = AimSetup.discover(self.state.aim_folder)
         if a.cli:
@@ -135,6 +140,7 @@ class SettingsPage(QWidget):
         while self.grid.count():
             w = self.grid.takeAt(0).widget()
             if w:
+                w.hide()              # deleteLater runs on a later loop pass: don't paint it until then
                 w.deleteLater()
         for i, tool in enumerate(TOOLS):
             exe = self.state.tools.exe(tool)

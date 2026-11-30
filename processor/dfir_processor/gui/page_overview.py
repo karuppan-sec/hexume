@@ -1,11 +1,20 @@
-"""Case overview: case details, evidence information, summary numbers."""
+"""Case overview: where the case stands (banner), summary numbers, evidence and case details."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from datetime import datetime
+from html import escape
 
+from PySide6.QtCore import QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
+                               QVBoxLayout, QWidget)
+
+from ..core.eztools import MODULES_BY_KEY
+from . import theme
 from .widgets import Card, PageHeader, StatTile, label
+
+NO_OS = ("", "unknown", "none detected", "default")
 
 
 def _fmt_bytes(n: int) -> str:
@@ -14,6 +23,45 @@ def _fmt_bytes(n: int) -> str:
             return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
         n /= 1000
     return str(n)
+
+
+def _fmt_when(iso: str) -> str:
+    """2026-11-30T04:10:12+00:00 -> 30 Nov 2026, 04:10 UTC"""
+    try:
+        return datetime.fromisoformat(iso).strftime("%d %b %Y, %H:%M UTC").lstrip("0")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n:,} {word}" + ("" if n == 1 else "s")
+
+
+def _module_names(keys: list[str]) -> str:
+    return ", ".join(MODULES_BY_KEY[k].title if k in MODULES_BY_KEY else k for k in keys)
+
+
+def windows_found(src) -> bool:
+    return (src.info.os or "").lower() not in NO_OS
+
+
+NO_WINDOWS = ("No Windows installation was found in this evidence, so most modules will find nothing. "
+              "Check that this is the right image.")
+
+
+def evidence_sentence(src) -> str:
+    """One line on what the evidence holds, so the wrong image is spotted before processing it."""
+    e = src.info
+    drives = list(e.drives)
+    n_users = len(src.users())
+    on = f"on drive{'s' if len(drives) > 1 else ''} {', '.join(drives)}" if drives else ""
+    users = f" with {_plural(n_users, 'user profile')}" if n_users else ""
+    if (e.os or "").lower() not in NO_OS:
+        name = e.os[:1].upper() + e.os[1:]
+        return f"Found {name} {on}{users}.".replace("  ", " ").replace(" .", ".")
+    if drives:
+        return f"Found {_plural(len(drives), 'drive')} ({', '.join(drives)}){users}; no operating system was detected."
+    return "The evidence is open, but no drives or operating system were recognised."
 
 
 class KeyValueGrid(QGridLayout):
@@ -27,6 +75,7 @@ class KeyValueGrid(QGridLayout):
         while self.count():
             w = self.takeAt(0).widget()
             if w:
+                w.hide()              # deleteLater runs on a later loop pass: don't paint it until then
                 w.deleteLater()
         for i, (k, v) in enumerate(rows):
             kl = label(k, "secondary")
@@ -40,7 +89,85 @@ class KeyValueGrid(QGridLayout):
             self.addWidget(vl, i, 1)
 
 
+class Banner(QFrame):
+    """Where the case stands: a headline, one or two lines, and the next action.
+
+    tone: "info" (blue, next step), "warn" (amber), "error" (red), "ok" (slim white line once processed).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("banner")
+        self.lay = QVBoxLayout(self)
+        self.lay.setSpacing(6)
+        self.headline = QLabel()
+        self.headline.setObjectName("bannerTitle")
+        self.headline.setTextFormat(Qt.RichText)
+        self.headline.setWordWrap(True)
+        self.body = label("", "bannerBody", wrap=True)
+        self.body.setTextFormat(Qt.RichText)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.primary = QPushButton()
+        self.primary.setObjectName("primary")
+        self.secondary = QPushButton()
+        self.link = QPushButton()
+        self.link.setObjectName("link")
+        self.hint = label("", "tertiary")
+        self.buttons = QWidget()
+        bl = QHBoxLayout(self.buttons)
+        bl.setContentsMargins(0, 6, 0, 0)
+        bl.setSpacing(12)
+        for w in (self.primary, self.secondary, self.hint):
+            bl.addWidget(w)
+        bl.addStretch()
+        # slim layout: headline and link on one line
+        self.top = QHBoxLayout()
+        self.top.setSpacing(10)
+        self.top.addWidget(self.headline, 1)
+        self.top.addWidget(self.link)
+        self.lay.addLayout(self.top)
+        self.lay.addWidget(self.body)
+        self.lay.addWidget(self.bar)
+        self.lay.addWidget(self.buttons)
+        self._actions: dict[QPushButton, callable] = {}
+        for b in (self.primary, self.secondary, self.link):
+            b.clicked.connect(lambda _=False, b=b: self._actions.get(b, lambda: None)())
+
+    def show_state(self, tone: str, headline: str, body: str = "", primary=None, secondary=None, link=None,
+                   hint: str = "", progress: float | None = None, slim: bool | None = None):
+        """primary / secondary / link: (text, callback) or None. slim: one line, no body (default for "ok")."""
+        self.setProperty("tone", tone)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        slim = tone == "ok" if slim is None else slim
+        self.lay.setContentsMargins(*((18, 10, 14, 10) if slim else (20, 16, 20, 16)))
+        dot = {"ok": theme.SUCCESS, "warn": theme.WARNING, "error": theme.DANGER}.get(tone)
+        self.headline.setText((f"<span style='color:{dot}'>●</span>&nbsp; " if dot else "") + headline)
+        self.headline.setProperty("slim", slim)
+        self.headline.style().unpolish(self.headline)
+        self.headline.style().polish(self.headline)
+        self.body.setText(body)
+        self.body.setVisible(bool(body))
+        self.bar.setVisible(progress is not None)
+        if progress is not None:
+            self.bar.setValue(int(max(0.0, min(1.0, progress)) * 1000))
+        self._actions.clear()
+        for btn, spec in ((self.primary, primary), (self.secondary, secondary), (self.link, link)):
+            btn.setVisible(spec is not None)
+            if spec:
+                btn.setText(spec[0])
+                self._actions[btn] = spec[1]
+        self.hint.setText(hint)
+        self.hint.setVisible(bool(hint))
+        self.buttons.setVisible(primary is not None or secondary is not None or bool(hint))
+        self.setVisible(True)
+
+
 class OverviewPage(QWidget):
+    navigate = Signal(str)          # page key, e.g. "process"
+    retryEvidence = Signal()
+
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state = state
@@ -54,7 +181,12 @@ class OverviewPage(QWidget):
         self.header = PageHeader("Overview")
         lay.addWidget(self.header)
 
-        tiles = QHBoxLayout()
+        self.banner = Banner()
+        lay.addWidget(self.banner)
+
+        self.tiles = QWidget()
+        tiles = QHBoxLayout(self.tiles)
+        tiles.setContentsMargins(0, 0, 0, 0)
         tiles.setSpacing(14)
         self.t_tables = StatTile("Artifact tables")
         self.t_rows = StatTile("Records")
@@ -62,20 +194,20 @@ class OverviewPage(QWidget):
         self.t_hits = StatTile("YARA matches")
         for t in (self.t_tables, self.t_rows, self.t_files, self.t_hits):
             tiles.addWidget(t)
-        lay.addLayout(tiles)
+        lay.addWidget(self.tiles)
 
         row = QHBoxLayout()
         row.setSpacing(14)
+        self.ev_card = Card("Evidence")         # first: it is what the investigator checks before processing
+        self.ev_grid = KeyValueGrid()
+        self.ev_card.add(self.ev_grid)
         self.case_card = Card("Case")
         self.case_grid = KeyValueGrid()
         self.case_card.add(self.case_grid)
-        self.ev_card = Card("Evidence")
-        self.ev_grid = KeyValueGrid()
-        self.ev_card.add(self.ev_grid)
         self.case_card.lay.addStretch()      # keep content at the top of equal-height cards
         self.ev_card.lay.addStretch()
-        row.addWidget(self.case_card, 1)
         row.addWidget(self.ev_card, 1)
+        row.addWidget(self.case_card, 1)
         lay.addLayout(row)
         lay.addStretch()
 
@@ -85,7 +217,90 @@ class OverviewPage(QWidget):
         outer.addWidget(scroll)
         state.caseChanged.connect(self.refresh)
         state.dataChanged.connect(self.refresh)
+        state.processingChanged.connect(self._update_banner)
+        state.busyChanged.connect(lambda _b: self._update_banner())
 
+    # -- actions ------------------------------------------------------------------
+    def _go_process(self):
+        self.navigate.emit("process")
+
+    def _view_log(self):
+        case = self.state.case
+        if case:
+            log = case.logs / "processor.log"
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(log if log.exists() else case.logs)))
+
+    # -- banner -------------------------------------------------------------------
+    def _update_banner(self):
+        case, src = self.state.case, self.state.source
+        if not case:
+            return
+        b = self.banner
+        summary = case.processing_summary()
+        tables = case.artifact_tables()
+        records = sum(t["row_count"] or 0 for t in tables)
+        p = self.state.processing
+        self.tiles.setVisible(bool(tables) or (summary["processed"] and p is None))
+
+        if not src:                                      # evidence missing or failed to open
+            err = self.state.evidence_error
+            missing = err == "missing"
+            review = (" You can still review the processed artifacts." if summary["processed"]
+                      else " It has to be open before it can be processed.")
+            b.show_state(
+                "error", "The evidence is not available" if missing else "The evidence could not be opened",
+                (f"Nothing was found at <b>{escape(case.info.image_path)}</b>. Connect the drive that holds it, "
+                 f"then retry." if missing else escape(err)) + review,
+                primary=("Retry", self.retryEvidence.emit))
+            return
+
+        if p is not None:                                # processing right now
+            b.show_state(
+                "info", f"Processing · {p['done']} of {p['total']} modules done",
+                escape(p.get("message") or ""), progress=p.get("fraction") or 0.0,
+                secondary=("View progress", self._go_process))
+            return
+
+        if not summary["processed"]:
+            no_windows = not windows_found(src)
+            b.show_state(
+                "warn" if no_windows else "info", "Evidence loaded · not processed yet",
+                f"{escape(evidence_sentence(src))}<br>"
+                + (NO_WINDOWS if no_windows else
+                   "No artifacts have been parsed yet. Processing reads event logs, the registry, browser history "
+                   "and more into Artifacts, and Mimir builds per-user stories from them."),
+                primary=("Start processing", self._go_process), hint="Check the evidence below first.")
+            return
+
+        n_mod = len(summary["modules"])
+        when = _fmt_when(summary["finished"])
+        if summary["unfinished"]:
+            b.show_state(
+                "warn", "The last processing run did not finish",
+                "The Processor closed while modules were still running, so some artifacts may be missing. "
+                "Run processing again to complete them.",
+                primary=("Process again", self._go_process), secondary=("View log", self._view_log))
+            return
+        if not records:
+            b.show_state(
+                "warn", "Processing finished but found no artifacts",
+                (f"{_plural(n_mod, 'module')} ran" + (f" on {when}" if when else "") + ". " if n_mod else "")
+                + ("No Windows installation was found in this evidence, which explains it. Check that this is "
+                   "the right image." if not windows_found(src) else
+                   "Check the log to see what each module found, or which inputs were missing."),
+                primary=("View log", self._view_log), secondary=("Process again", self._go_process))
+            return
+
+        parts = ["Processed" + (f" {when}" if when else "")] + ([_plural(n_mod, "module")] if n_mod else [])
+        if summary["stopped"]:
+            parts.append(f"<span style='color:{theme.WARNING}'>stopped before the end</span>")
+        if summary["failed"]:
+            parts.append(f"<span style='color:{theme.DANGER}'>{len(summary['failed'])} failed: "
+                         f"{escape(_module_names(summary['failed']))}</span>")
+        b.show_state("warn" if summary["failed"] or summary["stopped"] else "ok", " · ".join(parts),
+                     link=("View log", self._view_log), slim=True)
+
+    # -- page -----------------------------------------------------------------------
     def refresh(self):
         case, src = self.state.case, self.state.source
         if not case:
@@ -102,11 +317,14 @@ class OverviewPage(QWidget):
         ev = []
         if src:
             e = src.info
+            os_name = " ".join(x for x in (e.os, e.os_version) if x)
             ev = [("Evidence", e.path), ("Type", "Forensic image" if e.kind == "image" else "Folder"),
-                  ("Operating system", " ".join(x for x in (e.os, e.os_version) if x)), ("Host name", e.hostname),
+                  ("Operating system", os_name[:1].upper() + os_name[1:]), ("Host name", e.hostname),
                   ("Drives", ", ".join(e.drives)),
                   ("Volumes", "\n".join(f"{v['name'] or 'volume'}  {_fmt_bytes(v['size'])}  {v['fs']}" for v in e.volumes)),
                   ("User profiles", ", ".join(u for u, _ in src.users()))]
+        else:
+            ev = [("Evidence", i.image_path)]
         if i.image_md5:
             ev.append(("Acquisition MD5", i.image_md5))
         if i.image_sha1:
@@ -120,3 +338,4 @@ class OverviewPage(QWidget):
         self.t_rows.set(sum(t["row_count"] or 0 for t in tables))
         self.t_files.set(case.execute("SELECT COUNT(*) FROM extracted_files").fetchone()[0])
         self.t_hits.set(case.execute("SELECT COUNT(*) FROM yara_hits").fetchone()[0])
+        self._update_banner()

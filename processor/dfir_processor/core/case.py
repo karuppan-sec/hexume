@@ -191,6 +191,31 @@ class Case:
         self.execute("UPDATE jobs SET status = ?, finished = ?, message = ? WHERE id = ?",
                      (status, utc_now(), message, job_id))
 
+    def processing_summary(self) -> dict:
+        """What processing has done in this case, from the job log.
+
+        processed   False until a processing module has run (or artifacts exist from an older case)
+        finished    when the last module finished (ISO UTC), "" if unknown
+        modules     modules that have run, by key, with their latest status
+        failed      keys whose latest run failed
+        stopped     the last run was stopped before every module ran
+        unfinished  a module was still marked running (the app closed mid-run)
+        """
+        rows = self.execute("SELECT module, status, finished, message FROM jobs WHERE module != 'extract' "
+                            "ORDER BY id").fetchall()
+        latest: dict[str, tuple[str, str, str]] = {}
+        for module, status, finished, message in rows:
+            latest[module] = (status or "", finished or "", message or "")
+        has_tables = self.execute("SELECT COUNT(*) FROM artifact_tables").fetchone()[0] > 0
+        return {
+            "processed": bool(latest) or has_tables,
+            "finished": max((f for _s, f, _m in latest.values() if f), default=""),
+            "modules": {k: s for k, (s, _f, _m) in latest.items()},
+            "failed": [k for k, (s, _f, _m) in latest.items() if s == "failed"],
+            "stopped": any(s == "skipped" and m == "Cancelled" for s, _f, m in latest.values()),
+            "unfinished": any(s == "running" for s, _f, _m in latest.values()),
+        }
+
     # -------------------------------------------------------------- artifacts
     def artifact_tables(self) -> list[dict]:
         rows = self.execute(

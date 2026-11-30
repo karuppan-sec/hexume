@@ -2,6 +2,8 @@
 
 Event logs are split into one entry per log (Security, System, PowerShell, ...),
 each a view of the EvtxECmd table filtered on its Channel, plus "All event logs".
+The logs are grouped into sections (Key logs first, then by theme); every group
+in the tree folds open and closed, and the choice is remembered.
 Search filters the rows; the cells that contain the search text are highlighted
 (the matched characters strongest), and the inspector highlights the text in
 every field of the selected record.
@@ -10,17 +12,20 @@ every field of the selected record.
 from __future__ import annotations
 
 import csv
+import json
 import re
 from itertools import groupby
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QFontMetrics, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHeaderView, QLineEdit, QPushButton,
-                               QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView,
-                               QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QModelIndex, QPointF, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHeaderView, QLineEdit, QMenu,
+                               QPushButton, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem, QTableView, QTextBrowser, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
-from ..core.eventlogs import ensure_groups, is_event_log_table
+from ..core.eventlogs import (KEY, SECTIONS, channel_title, display_order, ensure_groups, is_event_log_table,
+                              section_of)
 from . import theme
 from .mimir_view import MimirView
 from .sql_model import SqliteTableModel
@@ -142,7 +147,37 @@ class FindDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class ArtifactTree(QTreeWidget):
+    """Tree with a thin chevron on every item that has children (▸ closed, ▾ open)."""
+
+    def drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex):
+        super().drawBranches(painter, rect, index)          # selection background; arrows are off in the QSS
+        if not self.model().hasChildren(index):
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(theme.SECONDARY), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        cx = rect.right() - self.indentation() / 2 + 1
+        cy = rect.center().y() + 0.5
+        s = 3.2
+        if self.isExpanded(index):
+            pts = [QPointF(cx - s, cy - s / 2), QPointF(cx, cy + s / 2), QPointF(cx + s, cy - s / 2)]
+        else:
+            pts = [QPointF(cx - s / 2, cy - s), QPointF(cx + s / 2, cy), QPointF(cx - s / 2, cy + s)]
+        painter.drawPolyline(pts)
+        painter.restore()
+
+
+def _bold(item: QTreeWidgetItem, weight=None) -> None:
+    f = item.font(0)
+    f.setWeight(weight or f.Weight.DemiBold)
+    item.setFont(0, f)
+
+
 class ArtifactsPage(QWidget):
+    navigate = Signal(str)          # page key, e.g. "process"
+    TREE_STATE = "artifacts/expanded"
+
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state = state
@@ -156,15 +191,29 @@ class ArtifactsPage(QWidget):
         self.header = PageHeader("Artifacts", "Parsed results from every processing module.")
         lay.addWidget(self.header)
 
-        self.tree = QTreeWidget()
+        self.tree = ArtifactTree()
         self.tree.setHeaderHidden(True)
         self.tree.setColumnCount(2)
-        self.tree.setIndentation(14)
-        self.tree.setMinimumWidth(220)
-        self.tree.setMaximumWidth(360)
+        self.tree.setIndentation(16)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree_filter = QLineEdit()
+        self.tree_filter.setObjectName("search")
+        self.tree_filter.setPlaceholderText("Filter tables and logs")
+        self.tree_filter.addAction(glyph_icon("search", theme.TERTIARY, 14), QLineEdit.LeadingPosition)
+        self.tree_filter.setClearButtonEnabled(True)
+        left = QWidget()
+        left.setMinimumWidth(270)
+        left.setMaximumWidth(380)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(8)
+        ll.addWidget(self.tree_filter)
+        ll.addWidget(self.tree, 1)
+        self._expanded: dict[str, bool] = self._load_tree_state()
+        self._filtering = False
 
         right = QWidget()
         rl = QVBoxLayout(right)
@@ -215,20 +264,47 @@ class ArtifactsPage(QWidget):
         self.right_stack.addWidget(self.mimir)
 
         split = QSplitter(Qt.Horizontal)
-        split.addWidget(self.tree)
+        split.addWidget(left)
         split.addWidget(self.right_stack)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
-        split.setSizes([280, 1100])
-        lay.addWidget(split, 1)
+        split.setSizes([290, 1100])
+
+        # shown instead of the tree and table until something has been processed
+        self.empty = QWidget()
+        el = QVBoxLayout(self.empty)
+        el.setContentsMargins(0, 70, 0, 0)
+        el.setSpacing(8)
+        self.empty_title = label("", "emptyTitle")
+        self.empty_body = label("", "emptyBody", wrap=True)
+        self.empty_body.setFixedWidth(520)
+        self.empty_body.setAlignment(Qt.AlignHCenter)
+        self.empty_btn = QPushButton("Go to Process")
+        self.empty_btn.setObjectName("primary")
+        self.empty_btn.clicked.connect(lambda: self.navigate.emit("process"))
+        el.addWidget(self.empty_title, 0, Qt.AlignHCenter)
+        el.addLayout(hbox(None, self.empty_body, None))       # no alignment flag: lets the text wrap to 2 lines
+        el.addSpacing(8)
+        el.addWidget(self.empty_btn, 0, Qt.AlignHCenter)
+        el.addStretch()
+        self.body = QStackedWidget()
+        self.body.addWidget(split)
+        self.body.addWidget(self.empty)
+        lay.addWidget(self.body, 1)
 
         self._search_timer = QTimer(self, singleShot=True, interval=300)
         self._search_timer.timeout.connect(self._apply_search)
         self.search.textChanged.connect(lambda: self._search_timer.start())
         self.tree.currentItemChanged.connect(self._table_selected)
+        self.tree.itemClicked.connect(self._item_clicked)
+        self.tree.itemExpanded.connect(lambda it: self._remember(it, True))
+        self.tree.itemCollapsed.connect(lambda it: self._remember(it, False))
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.tree_filter.textChanged.connect(self._filter_tree)
         self.export.clicked.connect(self._export)
         state.caseChanged.connect(self.reload)
         state.dataChanged.connect(self.reload)
+        state.processingChanged.connect(self._update_empty)
         self._show_empty()
 
     def _show_empty(self):
@@ -278,12 +354,11 @@ class ArtifactsPage(QWidget):
         self.table.setModel(self.model)
         self.table.selectionModel().currentRowChanged.connect(self._row_selected)
         select = None
+        self.tree.blockSignals(True)            # building: don't record expand/collapse as the user's choice
         if tables:
             mi = QTreeWidgetItem(["Mimir", ""])
             mi.setData(0, Qt.UserRole, {"mimir": True})
-            fm = mi.font(0)
-            fm.setWeight(fm.Weight.DemiBold)
-            mi.setFont(0, fm)
+            _bold(mi)
             mi.setForeground(0, QColor(theme.ACCENT))
             mi.setIcon(0, glyph_icon("search", theme.ACCENT, 14))
             mi.setToolTip(0, "Per-user stories stitched together from every artifact")
@@ -292,38 +367,208 @@ class ArtifactsPage(QWidget):
                 select = mi
         for category, items in groupby(tables, key=lambda t: t["category"]):
             items = list(items)
-            cat = QTreeWidgetItem([category, f"{sum(t['row_count'] or 0 for t in items):,}"])
-            f = cat.font(0)
-            f.setWeight(f.Weight.DemiBold)
-            cat.setFont(0, f)
-            cat.setFlags(Qt.ItemIsEnabled)
-            cat.setForeground(1, Qt.gray)
-            self.tree.addTopLevelItem(cat)
+            cat = self._group_item(None, category, sum(t["row_count"] or 0 for t in items))
             for t in items:
                 views = groups.get(t["table_name"], [])
-                entries = [dict(t, view=None, title=("All event logs" if views else t["title"]))]
-                entries += [dict(t, view=v) for v in views]
-                for e in entries:
-                    v = e["view"]
-                    n = v["row_count"] if v else (e["row_count"] or 0)
-                    it = QTreeWidgetItem([v["title"] if v else e["title"], f"{n or 0:,}"])
-                    it.setData(0, Qt.UserRole, e)
-                    it.setForeground(1, Qt.gray)
-                    it.setToolTip(0, (f"{v['value'] or '(no channel)'}\n{e['module']} · {e['source_csv']}" if v else
-                                      f"{e['module']} · {e['source_csv']}"))
-                    if views and not v:
-                        fa = it.font(0)
-                        fa.setItalic(True)
-                        it.setFont(0, fa)
-                    cat.addChild(it)
-                    if self._key(e) == keep:
-                        select = it
-            cat.setExpanded(True)
-        if not tables:
-            self.title.setText("No artifacts yet")
-            self.count.setText("Run processing to populate this view.")
+                whole = dict(t, view=None, title=("All event logs" if views else t["title"]))
+                it = self._leaf(cat, whole, whole["title"], whole["row_count"] or 0)
+                if views:
+                    fa = it.font(0)
+                    fa.setItalic(True)
+                    it.setFont(0, fa)
+                if self._key(whole) == keep:
+                    select = it
+                # event logs: Key logs first, then one section per theme
+                by_section: dict[str, list[dict]] = {}
+                for v in views:
+                    by_section.setdefault(section_of(v["value"]), []).append(v)
+                for section in SECTIONS:
+                    vs = by_section.get(section)
+                    if not vs:
+                        continue
+                    vs.sort(key=lambda v: (display_order(v["value"]), -(v["row_count"] or 0), v["title"]))
+                    sec = self._group_item(cat, section, sum(v["row_count"] or 0 for v in vs),
+                                           tip=f"{len(vs)} log{'s' if len(vs) != 1 else ''}")
+                    for v in vs:
+                        e = dict(t, view=v)
+                        leaf = self._leaf(sec, e, channel_title(v["value"]), v["row_count"] or 0,
+                                          tip=f"{v['value'] or '(no channel)'}\n{t['module']} · {t['source_csv']}")
+                        if self._key(e) == keep:
+                            select = leaf
+        self._apply_tree_state()
+        self.tree.blockSignals(False)
+        self._update_empty()
+        if self.tree_filter.text():
+            self._filter_tree(self.tree_filter.text())
         if select:
             self.tree.setCurrentItem(select)
+
+    def retheme(self):
+        """Light / dark switched: recolour the tree, the inspector and Mimir without reloading."""
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            it = stack.pop()
+            it.setForeground(1, QColor(theme.TERTIARY))
+            e = it.data(0, Qt.UserRole) or {}
+            if e.get("mimir"):
+                it.setForeground(0, QColor(theme.ACCENT))
+                it.setIcon(0, glyph_icon("search", theme.ACCENT, 14))
+            elif it.childCount() and it.parent() is not None:
+                it.setForeground(0, QColor(theme.SECONDARY))
+            stack.extend(it.child(i) for i in range(it.childCount()))
+        for box in (self.search, self.tree_filter):          # the magnifier icon is a coloured pixmap
+            for action in box.actions():
+                box.removeAction(action)
+            box.addAction(glyph_icon("search", theme.TERTIARY, 14), QLineEdit.LeadingPosition)
+        cur = self.table.currentIndex()
+        if self.model and cur.isValid():
+            self._row_selected(cur, None)
+        else:
+            self.detail.setHtml(f"<p style='color:{theme.TERTIARY}'>Select a row to inspect it.</p>")
+        if self.right_stack.currentWidget() is self.mimir:
+            self.mimir.refresh()
+        self.tree.viewport().update()
+        self.table.viewport().update()
+
+    # -- tree building blocks ------------------------------------------------------
+    def _group_item(self, parent: QTreeWidgetItem | None, title: str, rows: int, tip: str = "") -> QTreeWidgetItem:
+        it = QTreeWidgetItem([title, f"{rows:,}"])
+        it.setFlags(Qt.ItemIsEnabled)                     # a heading: click folds it, it is never "selected"
+        it.setForeground(1, QColor(theme.TERTIARY))
+        if tip:
+            it.setToolTip(0, tip)
+        if parent is None:
+            _bold(it)
+            self.tree.addTopLevelItem(it)
+        else:
+            _bold(it, it.font(0).Weight.Medium)
+            it.setForeground(0, QColor(theme.SECONDARY))
+            parent.addChild(it)
+        return it
+
+    def _leaf(self, parent: QTreeWidgetItem, entry: dict, title: str, rows: int, tip: str = "") -> QTreeWidgetItem:
+        it = QTreeWidgetItem([title, f"{rows:,}"])
+        it.setData(0, Qt.UserRole, entry)
+        it.setForeground(1, QColor(theme.TERTIARY))
+        it.setToolTip(0, tip or f"{entry['module']} · {entry['source_csv']}")
+        parent.addChild(it)
+        return it
+
+    # -- expand / collapse, remembered ----------------------------------------------
+    @staticmethod
+    def _path(item: QTreeWidgetItem) -> str:
+        parts = []
+        while item is not None:
+            parts.append(item.text(0))
+            item = item.parent()
+        return "/".join(reversed(parts))
+
+    @staticmethod
+    def _default_open(item: QTreeWidgetItem) -> bool:
+        """Categories open; inside Event logs only Key logs, the rest fold away until wanted."""
+        return item.parent() is None or item.text(0) == KEY
+
+    def _load_tree_state(self) -> dict[str, bool]:
+        try:
+            v = json.loads(self.state.settings.value(self.TREE_STATE, "{}") or "{}")
+            return {str(k): bool(x) for k, x in v.items()} if isinstance(v, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def _remember(self, item: QTreeWidgetItem, opened: bool):
+        if self._filtering or not item.childCount():
+            return
+        path = self._path(item)
+        if opened == self._default_open(item):
+            self._expanded.pop(path, None)
+        else:
+            self._expanded[path] = opened
+        self.state.settings.setValue(self.TREE_STATE, json.dumps(self._expanded))
+
+    def _groups(self):
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            it = stack.pop()
+            if it.childCount():
+                yield it
+                stack.extend(it.child(i) for i in range(it.childCount()))
+
+    def _apply_tree_state(self):
+        for it in self._groups():
+            it.setExpanded(self._expanded.get(self._path(it), self._default_open(it)))
+
+    def _item_clicked(self, item: QTreeWidgetItem, _col: int):
+        if item.childCount() and not (item.flags() & Qt.ItemIsSelectable):
+            item.setExpanded(not item.isExpanded())
+
+    def _tree_menu(self, pos):
+        menu = QMenu(self)
+        menu.addAction("Expand all", lambda: self._set_all(True))
+        menu.addAction("Collapse all", lambda: self._set_all(False))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _set_all(self, opened: bool):
+        for it in self._groups():
+            it.setExpanded(opened)
+
+    def _filter_tree(self, text: str):
+        """Show only tables and logs whose name (or channel) contains the text, with their headings."""
+        t = text.strip().lower()
+
+        def walk(it: QTreeWidgetItem) -> bool:
+            if not it.childCount():
+                hit = not t or t in it.text(0).lower() or t in (it.toolTip(0) or "").split("\n")[0].lower()
+                it.setHidden(not hit)
+                return hit
+            shown = [walk(it.child(i)) for i in range(it.childCount())]
+            heading_hit = bool(t) and t in it.text(0).lower()
+            if heading_hit:                       # "remote" shows the whole Remote access section
+                for i in range(it.childCount()):
+                    self._unhide(it.child(i))
+            visible = heading_hit or any(shown)
+            it.setHidden(not visible)
+            return visible
+
+        self._filtering = True
+        try:
+            for i in range(self.tree.topLevelItemCount()):
+                walk(self.tree.topLevelItem(i))
+            if t:
+                for it in self._groups():
+                    if not it.isHidden():
+                        it.setExpanded(True)
+            else:
+                self._apply_tree_state()
+        finally:
+            self._filtering = False
+
+    def _unhide(self, it: QTreeWidgetItem):
+        it.setHidden(False)
+        for i in range(it.childCount()):
+            self._unhide(it.child(i))
+
+    # -- empty state -----------------------------------------------------------------
+    def _update_empty(self):
+        case = self.state.case
+        has_tables = bool(case) and self.tree.topLevelItemCount() > 0
+        if has_tables or not case:
+            self.body.setCurrentIndex(0)
+            return
+        if self.state.processing is not None:
+            self.empty_title.setText("Processing is running")
+            self.empty_body.setText("Results appear here when it finishes.")
+            self.empty_btn.setText("View progress")
+        elif case.processing_summary()["processed"]:
+            self.empty_title.setText("Processing found no artifacts")
+            self.empty_body.setText("The modules ran but nothing was imported. The Overview links to the log, "
+                                    "which says what each module found.")
+            self.empty_btn.setText("Go to Process")
+        else:
+            self.empty_title.setText("Nothing here yet")
+            self.empty_body.setText("Process the evidence first. Event logs, the registry, browser history and "
+                                    "more appear here, and Mimir builds per-user stories from them.")
+            self.empty_btn.setText("Go to Process")
+        self.body.setCurrentIndex(1)
 
     def _table_selected(self, item: QTreeWidgetItem | None, _prev=None):
         e = item.data(0, Qt.UserRole) if item else None
@@ -363,12 +608,11 @@ class ArtifactsPage(QWidget):
     # -- Mimir: open the evidence behind a story step -----------------------------
     def open_source(self, table: str, rowid: int):
         target = None
-        for i in range(self.tree.topLevelItemCount()):
-            cat = self.tree.topLevelItem(i)
-            for j in range(cat.childCount()):
-                e = cat.child(j).data(0, Qt.UserRole) or {}
+        for group in self._groups():
+            for j in range(group.childCount()):
+                e = group.child(j).data(0, Qt.UserRole) or {}
                 if e.get("table_name") == table and not e.get("view"):
-                    target = cat.child(j)
+                    target = group.child(j)
         if target is None:
             self.mimir.status.setText("That record is not in an artifact table (see the YARA page).")
             return

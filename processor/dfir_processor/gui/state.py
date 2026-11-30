@@ -15,12 +15,16 @@ class AppState(QObject):
     caseChanged = Signal()       # a case was opened / closed
     dataChanged = Signal()       # processing or a scan added data
     busyChanged = Signal(bool)   # a background task started / finished
+    processingChanged = Signal()  # a processing run started, moved on or finished
+    themeChanged = Signal()      # light / dark switched: pages re-render the colours they paint
 
     def __init__(self):
         super().__init__()
         self.settings = QSettings("DFIR-Suite", "DFIR Processor")
         self.case: Case | None = None
         self.source: EvidenceSource | None = None
+        self.evidence_error = ""     # why the case's evidence is not open, when it is not
+        self.processing: dict | None = None   # {"message", "done", "total", "fraction"} while a run is going
         self._busy = False
         self.tools = ToolSet.discover(self.ez_folder)
 
@@ -61,12 +65,13 @@ class AppState(QObject):
         self.settings.setValue("aim/folder", path)
 
     # -- case -------------------------------------------------------------------
-    def set_case(self, case: Case | None, source: EvidenceSource | None) -> None:
+    def set_case(self, case: Case | None, source: EvidenceSource | None, error: str = "") -> None:
         if self.source and self.source is not source:
             self.source.close()
         if self.case and self.case is not case:
             self.case.close()
         self.case, self.source = case, source
+        self.evidence_error = error if case and not source else ""
         if case:
             recent = [p for p in self.recent_cases() if p != str(case.root)]
             self.settings.setValue("cases/recent", [str(case.root)] + recent[:7])
@@ -86,3 +91,7 @@ class AppState(QObject):
     def set_busy(self, b: bool) -> None:
         self._busy = b
         self.busyChanged.emit(b)
+
+    def set_processing(self, progress: dict | None) -> None:
+        self.processing = progress
+        self.processingChanged.emit()

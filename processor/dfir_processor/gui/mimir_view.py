@@ -19,7 +19,8 @@ from .workers import Task
 
 LANE_COLORS = {"Logons": "#0071e3", "Execution": "#af52de", "Files & web": "#30b0c7", "Persistence": "#ff9f0a",
                "Devices": "#34c759", "Alerts & accounts": "#ff3b30"}
-SEVERITY = {"high": theme.DANGER, "medium": theme.WARNING, "low": theme.TERTIARY}
+def severity_color(sev: str) -> str:          # read per call: follows the light / dark switch
+    return {"high": theme.DANGER, "medium": theme.WARNING}.get(sev, theme.TERTIARY)
 ATTRIBUTION = {"direct": "named in the record", "path": "in the user's profile folder",
                "session": "inferred: the only user logged on at that time"}
 UTC = QTimeZone.utc()
@@ -66,7 +67,7 @@ class Swimlanes(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("white"))
+        p.fillRect(self.rect(), QColor(theme.VIEW))
         f = QFont(self.font())
         f.setPointSizeF(8.5)
         p.setFont(f)
@@ -74,7 +75,7 @@ class Swimlanes(QWidget):
         for i, lane in enumerate(mimir.LANES):
             y = self.TOP + i * self.LANE_H
             if i % 2:
-                p.fillRect(QRectF(0, y, self.width(), self.LANE_H), QColor("#fafafc"))
+                p.fillRect(QRectF(0, y, self.width(), self.LANE_H), QColor(theme.ALT_ROW))
             p.setPen(QColor(theme.SECONDARY))
             p.drawText(QRectF(12, y, self.LABEL_W - 16, self.LANE_H), Qt.AlignVCenter | Qt.AlignLeft, lane)
         if self.end <= self.start:
@@ -89,7 +90,7 @@ class Swimlanes(QWidget):
         t = (int(self.start) // step + 1) * step
         while t < self.end:
             x = self._x(t)
-            p.setPen(QPen(QColor("#eeeef2"), 1))
+            p.setPen(QPen(QColor(theme.GRID), 1))
             p.drawLine(QPointF(x, self.TOP), QPointF(x, axis_y))
             p.setPen(QColor(theme.TERTIARY))
             fmt = "%H:%M" if step < 86400 else "%Y-%m-%d"
@@ -115,7 +116,7 @@ class Swimlanes(QWidget):
                 continue
             x, y = self._x(e["ts"]), self._lane_y(e["lane"])
             r = 2.5 if e["noise"] else 3.5 + min(e["score"], 100) / 30
-            c = QColor("#c7c7cc") if e["noise"] else QColor(LANE_COLORS.get(e["lane"], theme.ACCENT))
+            c = QColor(theme.MUTED) if e["noise"] else QColor(LANE_COLORS.get(e["lane"], theme.ACCENT))
             p.setPen(Qt.NoPen)
             p.setBrush(c)
             p.drawEllipse(QPointF(x, y), r, r)
@@ -347,7 +348,7 @@ class MimirView(QWidget):
             return
         parts = []
         for n, c in enumerate(self.chains):
-            sev = SEVERITY.get(c["severity"], theme.TERTIARY)
+            sev = severity_color(c["severity"])
             rows = []
             for s in c["steps"]:
                 kind = mimir.TS_KINDS.get(s["ts_kind"], "")
@@ -362,7 +363,7 @@ class MimirView(QWidget):
                       f"{' · ' + _esc(kind) if kind and s['ts_kind'] != 'exact' else ''}{inferred}</span></td></tr>")
             parts.append(
                 f"<table width='100%' cellspacing='0' cellpadding='0' style='margin:0 0 14px 0'>"
-                f"<tr><td width='4' style='background:{sev}'></td><td style='padding:10px 14px;background:#fbfbfd'>"
+                f"<tr><td width='4' style='background:{sev}'></td><td style='padding:10px 14px;background:{theme.STORY_BG}'>"
                 f"<span style='font-size:11pt;font-weight:600'>{_esc(c['title'])}</span>"
                 f"&nbsp;&nbsp;<span style='color:{sev}'>{c['severity']}</span>"
                 f"<span style='color:{theme.TERTIARY}'> · confidence {c['confidence']} · "

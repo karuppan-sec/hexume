@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-                               QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
+                               QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
 from ..core.case import Case
@@ -21,7 +21,7 @@ from .page_vm import VmPage
 from .page_welcome import NewCaseDialog, WelcomePage
 from .page_yara import YaraPage
 from .state import AppState
-from .widgets import glyph_icon, label
+from .widgets import ThemeSwitch, glyph_icon, label
 from .workers import Task
 
 def show_error(parent, title: str, text: str, reason: str, trace: str = "") -> None:
@@ -71,14 +71,22 @@ class MainWindow(QMainWindow):
         self.nav.setIconSize(QSize(18, 18))
         self.nav.setFocusPolicy(Qt.NoFocus)
         for key, text in NAV:
-            it = QListWidgetItem(glyph_icon(key, theme.ACCENT if key != "settings" else theme.SECONDARY), f"  {text}")
+            it = QListWidgetItem(f"  {text}")
             it.setData(Qt.UserRole, key)
             it.setSizeHint(QSize(0, 34))
             self.nav.addItem(it)
+        self._nav_icons()
         sl.addWidget(self.nav, 1)
         self.close_btn = QPushButton("Close Case")
         self.close_btn.setObjectName("link")
-        sl.addWidget(self.close_btn, 0, Qt.AlignLeft)
+        self.theme_switch = ThemeSwitch(theme.DARK_MODE)
+        self.theme_switch.toggled.connect(self.set_dark)
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(0, 0, 4, 0)
+        bottom.addWidget(self.close_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        bottom.addStretch()
+        bottom.addWidget(self.theme_switch, 0, Qt.AlignVCenter)
+        sl.addLayout(bottom)
         h.addWidget(side)
 
         # -- pages ---------------------------------------------------------------
@@ -104,10 +112,42 @@ class MainWindow(QMainWindow):
         self.welcome.newCase.connect(self.new_case)
         self.welcome.openCase.connect(self.open_case)
         self.pages["process"].openSettings.connect(lambda: self.go("settings"))
+        self.pages["overview"].navigate.connect(self.go)
+        self.pages["overview"].retryEvidence.connect(
+            lambda: self.state.case and not self.state.busy and self._attach_evidence(self.state.case))
+        self.pages["artifacts"].navigate.connect(self.go)
         self.close_btn.clicked.connect(self.close_case)
         self.state.caseChanged.connect(self._case_changed)
+        self.state.themeChanged.connect(self._retheme_pages)
         self.state.busyChanged.connect(lambda b: self.close_btn.setEnabled(not b))
         self._case_changed()
+
+    # -- appearance -------------------------------------------------------------
+    def _nav_icons(self):
+        for i in range(self.nav.count()):
+            it = self.nav.item(i)
+            key = it.data(Qt.UserRole)
+            it.setIcon(glyph_icon(key, theme.ACCENT if key != "settings" else theme.SECONDARY))
+
+    def set_dark(self, dark: bool):
+        """Switch light / dark live; the choice is remembered for the next start."""
+        theme.apply(QApplication.instance(), dark)
+        self.state.settings.setValue(theme.SETTING, bool(dark))
+        if self.theme_switch.isChecked() != bool(dark):
+            self.theme_switch.setChecked(bool(dark))
+        self._nav_icons()
+        self.state.themeChanged.emit()
+
+    def _retheme_pages(self):
+        p = self.pages
+        self.welcome.refresh()
+        if self.state.case:
+            p["overview"].refresh()
+            p["process"].refresh()
+            p["artifacts"].retheme()
+            p["yara"].reload()
+        p["settings"].retheme()
+        self.update()
 
     # -- navigation ----------------------------------------------------------
     def go(self, key: str):
@@ -175,9 +215,8 @@ class MainWindow(QMainWindow):
     def _attach_evidence(self, case: Case):
         image = Path(case.info.image_path)
         if not image.exists():
-            QMessageBox.warning(self, "Evidence not found",
-                                f"The evidence is not available at\n{image}\n\nThe case opens read-only for review.")
-            self.state.set_case(case, None)
+            case.log(f"Evidence not found at {image}")
+            self.state.set_case(case, None, "missing")      # the Overview says so and offers Retry
             return
         self.case_caption.setText("Opening evidence…")
         self.setCursor(Qt.BusyCursor)
@@ -193,7 +232,7 @@ class MainWindow(QMainWindow):
             case.log(f"Could not open evidence {image}: {err}")
             show_error(self, "Could not open evidence", f"The evidence could not be opened:\n{image}", err,
                        self._open_task.trace)
-            self.state.set_case(case, None)
+            self.state.set_case(case, None, err)
 
         self._open_task.succeeded.connect(ok)
         self._open_task.failed.connect(fail)

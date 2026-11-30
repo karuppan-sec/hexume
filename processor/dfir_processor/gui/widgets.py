@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+import math
+
+from PySide6.QtCore import Property, QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout,
                                QWidget)
 
@@ -28,7 +30,8 @@ GLYPHS = {
 }
 
 
-def glyph_icon(name: str, color: str = theme.TEXT, size: int = 18) -> QIcon:
+def glyph_icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
+    color = color or theme.TEXT
     fam = theme.icon_font_family()
     pm = QPixmap(size * 2, size * 2)
     pm.fill(Qt.transparent)
@@ -153,7 +156,7 @@ class Toggle(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        off, on = QColor("#e3e3e8"), QColor(theme.SUCCESS)
+        off, on = QColor(theme.TOGGLE_OFF), QColor(theme.SUCCESS)
         t = self._pos
         track = QColor(int(off.red() + (on.red() - off.red()) * t), int(off.green() + (on.green() - off.green()) * t),
                        int(off.blue() + (on.blue() - off.blue()) * t))
@@ -170,11 +173,123 @@ class Toggle(QAbstractButton):
         p.drawEllipse(QRectF(x, r.top() + 2, d, d))
 
 
+def _mix(a: QColor, b: QColor, t: float) -> QColor:
+    return QColor(int(a.red() + (b.red() - a.red()) * t), int(a.green() + (b.green() - a.green()) * t),
+                  int(a.blue() + (b.blue() - a.blue()) * t), int(a.alpha() + (b.alpha() - a.alpha()) * t))
+
+
+def draw_moon(p: QPainter, c: QPointF, r: float, color: QColor) -> None:
+    disc = QPainterPath()
+    disc.addEllipse(c, r, r)
+    bite = QPainterPath()
+    bite.addEllipse(QPointF(c.x() + r * 0.55, c.y() - r * 0.45), r * 0.82, r * 0.82)
+    p.fillPath(disc.subtracted(bite), color)
+
+
+def draw_sun(p: QPainter, c: QPointF, r: float, color: QColor) -> None:
+    p.setPen(Qt.NoPen)
+    p.setBrush(color)
+    p.drawEllipse(c, r * 0.42, r * 0.42)
+    p.setPen(QPen(color, max(1.4, r * 0.16), Qt.SolidLine, Qt.RoundCap))
+    for i in range(8):
+        a = math.pi / 4 * i
+        d = QPointF(math.cos(a), math.sin(a))
+        p.drawLine(c + d * r * 0.66, c + d * r * 0.98)
+
+
+class ThemeSwitch(QAbstractButton):
+    """Dark / light switch with the moon and sun inside the track. Checked = dark.
+
+    Knob on the left over the moon in dark mode, on the right over the sun in light mode;
+    the active icon is drawn on the knob, the other one faintly on the track.
+    """
+
+    TRACK_DARK, KNOB_DARK, ICON_ON_KNOB_DARK = QColor("#0b4a66"), QColor("#22c3d6"), QColor("#06212e")
+    TRACK_LIGHT, KNOB_LIGHT, ICON_ON_KNOB_LIGHT = QColor("#d6e2ee"), QColor("#ffffff"), QColor("#f5a300")
+
+    def __init__(self, dark: bool = False, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(dark)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName("Dark mode")
+        self._pos = 0.0 if dark else 1.0
+        self._anim = QPropertyAnimation(self, b"knob", self)
+        self._anim.setDuration(180)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.toggled.connect(self._animate)
+        self._tip()
+
+    def sizeHint(self) -> QSize:
+        return QSize(60, 30)
+
+    def _tip(self):
+        self.setToolTip("Switch to light appearance" if self.isChecked() else "Switch to dark appearance")
+
+    def _animate(self, dark: bool):
+        self._tip()
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(0.0 if dark else 1.0)
+        self._anim.start()
+
+    def _get_pos(self):
+        return self._pos
+
+    def _set_pos(self, v):
+        self._pos = v
+        self.update()
+
+    knob = Property(float, _get_pos, _set_pos)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        t = self._pos                                   # 0 dark .. 1 light
+        r = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        p.setPen(QPen(QColor(0, 0, 0, 30), 1) if t > 0.5 else Qt.NoPen)
+        p.setBrush(_mix(self.TRACK_DARK, self.TRACK_LIGHT, t))
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+
+        d = r.height() - 6                              # knob diameter
+        left_c = QPointF(r.left() + 3 + d / 2, r.center().y())
+        right_c = QPointF(r.right() - 3 - d / 2, r.center().y())
+        icon_r = d * 0.36
+        # the resting icons on the track (faint); the one under the knob is covered by it
+        p.setOpacity(0.55 * t)
+        draw_moon(p, left_c, icon_r, QColor("#5b6b7d"))
+        p.setOpacity(0.7 * (1 - t))
+        draw_sun(p, right_c, icon_r, QColor("#9fd8e6"))
+        p.setOpacity(1.0)
+
+        kc = left_c + (right_c - left_c) * t
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 40))
+        p.drawEllipse(kc + QPointF(0, 0.8), d / 2, d / 2)
+        p.setBrush(_mix(self.KNOB_DARK, self.KNOB_LIGHT, t))
+        p.drawEllipse(kc, d / 2, d / 2)
+        if t < 0.5:
+            p.setOpacity(1 - t * 2)
+            draw_moon(p, kc, icon_r, self.ICON_ON_KNOB_DARK)
+        else:
+            p.setOpacity(t * 2 - 1)
+            draw_sun(p, kc, icon_r, self.ICON_ON_KNOB_LIGHT)
+        p.setOpacity(1.0)
+        if self.hasFocus():
+            p.setPen(QPen(QColor(theme.FOCUS), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r.adjusted(-0.5, -0.5, 0.5, 0.5), r.height() / 2, r.height() / 2)
+
+
 class StatusLabel(QLabel):
     """Right-aligned status text with a coloured dot."""
 
-    COLORS = {"pending": theme.TERTIARY, "running": theme.ACCENT, "done": theme.SUCCESS,
-              "failed": theme.DANGER, "skipped": theme.TERTIARY, "warn": theme.WARNING}
+    @property
+    def COLORS(self):            # read per call: follows the light / dark switch
+        return {"pending": theme.TERTIARY, "running": theme.ACCENT, "done": theme.SUCCESS,
+                "failed": theme.DANGER, "skipped": theme.TERTIARY, "warn": theme.WARNING}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -188,6 +303,17 @@ class StatusLabel(QLabel):
             return
         c = self.COLORS.get(status, theme.TERTIARY)
         self.setText(f"<span style='color:{c}'>●</span>&nbsp;<span style='color:{theme.SECONDARY}'>{text}</span>")
+
+    def set_html(self, dot: str, color: str, html: str, tooltip: str = ""):
+        """Dot and text in their own colours; html may hold <a href> links (see linkActivated)."""
+        self.setText(f"<span style='color:{dot}'>●</span>&nbsp;<span style='color:{color}'>{html}</span>"
+                     if html else "")
+        self.setToolTip(tooltip)
+
+
+def link(text: str, href: str) -> str:
+    """Rich-text link in the accent colour, for QLabel.linkActivated."""
+    return f"<a href='{href}' style='color:{theme.ACCENT}; text-decoration:none'>{text}</a>"
 
 
 def hbox(*widgets, spacing=8, margins=(0, 0, 0, 0), stretch_at: int | None = None) -> QHBoxLayout:
