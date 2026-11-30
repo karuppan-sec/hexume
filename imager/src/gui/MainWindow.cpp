@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "Theme.h"
+#include "ThemeSwitch.h"
 #include "core/AcquisitionEngine.h"
 #include "core/CollectionEngine.h"
 #include "core/DeviceEnumerator.h"
@@ -163,20 +164,17 @@ QWidget *MainWindow::buildSidebar()
     info(ewfAvailable() ? QStringLiteral("libewf %1").arg(ewfVersion()) : tr("libewf missing - raw images only"), !ewfAvailable());
     info(NtfsRawVolume::available() ? tr("Raw NTFS · libfsntfs %1").arg(NtfsRawVolume::version()) : tr("Raw NTFS unavailable"),
          !NtfsRawVolume::available());
-    l->addSpacing(8);
-    m_themeBtn = new QPushButton;
-    m_themeBtn->setObjectName(QStringLiteral("link"));
-    m_themeBtn->setText(darkThemeEnabled() ? tr("Light appearance") : tr("Dark appearance"));
-    connect(m_themeBtn, &QPushButton::clicked, this, &MainWindow::toggleTheme);
-    l->addWidget(m_themeBtn, 0, Qt::AlignLeft);
+    l->addSpacing(10);
+    m_themeSwitch = new ThemeSwitch(darkThemeEnabled());
+    connect(m_themeSwitch, &QAbstractButton::toggled, this, &MainWindow::toggleTheme);
+    l->addWidget(m_themeSwitch, 0, Qt::AlignLeft);
     return side;
 }
 
 void MainWindow::toggleTheme()
 {
-    setDarkThemeEnabled(!darkThemeEnabled());
+    setDarkThemeEnabled(m_themeSwitch->isChecked());
     applyTheme(*qApp);
-    m_themeBtn->setText(darkThemeEnabled() ? tr("Light appearance") : tr("Dark appearance"));
     updateSteps();
     if (m_index >= 0 && m_flow.value(m_index))
         m_flow[m_index]->enterPage();     // re-render pages that paint theme colours

@@ -14,6 +14,7 @@ class QThread;
 namespace dfir {
 
 class EngineBase;
+class ThemeSwitch;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -49,7 +50,7 @@ private:
     WizardContext m_ctx;
     QListWidget *m_steps = nullptr;
     QLabel *m_modeLabel = nullptr;
-    QPushButton *m_themeBtn = nullptr;
+    ThemeSwitch *m_themeSwitch = nullptr;
     QStackedWidget *m_stack = nullptr;
     QWidget *m_titles = nullptr;
     QLabel *m_pageTitle = nullptr;

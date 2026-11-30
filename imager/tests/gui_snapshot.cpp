@@ -6,6 +6,7 @@
 #include "core/DeviceEnumerator.h"
 #include "gui/MainWindow.h"
 #include "gui/Theme.h"
+#include "gui/ThemeSwitch.h"
 
 #include <QApplication>
 #include <QDir>
@@ -191,12 +192,20 @@ int main(int argc, char *argv[])
     w.showPage(5);
     shot(QStringLiteral("S3-complete-skipped-light"));
 
-    setDarkThemeEnabled(true);
-    applyTheme(app);
+    auto *themeSwitch = w.findChild<ThemeSwitch *>();      // switch to dark the way a user does
+    themeSwitch->click();
+    settle(400);                                          // knob animation
+    out << "dark after click: " << (darkThemeEnabled() ? "yes" : "no") << "\n";
+    w.showPage(-1);
+    shot(QStringLiteral("S6-start-dark"));
     w.showPage(2);
     shot(QStringLiteral("S4-case-small-dark"));
     w.showPage(5);
     shot(QStringLiteral("S5-complete-skipped-dark"));
+    themeSwitch->click();                                 // and back to light, live
+    settle(400);
+    w.showPage(-1);
+    shot(QStringLiteral("S7-start-light-again"));
     setDarkThemeEnabled(false);
     return 0;
 }

@@ -85,6 +85,7 @@ set(GUI_SOURCES
     src/gui/Pages.h src/gui/SetupPages.cpp src/gui/RunPages.cpp src/gui/ModePages.cpp
     src/gui/MainWindow.h src/gui/MainWindow.cpp
     src/gui/Theme.h src/gui/Theme.cpp
+    src/gui/ThemeSwitch.h src/gui/ThemeSwitch.cpp
     src/gui/SectorMapWidget.h src/gui/SectorMapWidget.cpp
     resources/resources.qrc
 )
