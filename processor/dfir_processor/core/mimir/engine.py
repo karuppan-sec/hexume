@@ -1,0 +1,302 @@
+"""Mimir index: normalised events, users and logon sessions, stored in case.db.
+
+build(case)            read every artifact table once, write mimir_events / mimir_users / mimir_sessions
+needs_build(case)      the artifact tables changed since the last build
+users(case)            accounts with activity (system accounts last)
+sessions(case, user)   logon sessions of one user
+events(case, user, start, end, show_all)   the user's timeline in a window, noise filtered, repeats collapsed
+"""
+
+from __future__ import annotations
+
+import bisect
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+
+from ..case import Case, utc_now
+from .extract import ALERTS, LANES, Event, extractors_for, yara_events
+from .util import is_system_account
+
+log = logging.getLogger("dfir.mimir")
+VERSION = "1"
+INFER_KINDS = {"Interactive", "RDP", "Unlock", "Cached interactive"}   # sessions used to infer who did something
+MIN_SCORE = 30                                                         # default noise threshold
+
+SCHEMA = """
+DROP TABLE IF EXISTS mimir_events;
+DROP TABLE IF EXISTS mimir_users;
+DROP TABLE IF EXISTS mimir_sessions;
+CREATE TABLE mimir_events (
+    id INTEGER PRIMARY KEY, ts REAL, ts_kind TEXT, user TEXT, sid TEXT, account TEXT, attribution TEXT,
+    action TEXT, lane TEXT, score INTEGER, summary TEXT, path TEXT, path_key TEXT, name_key TEXT, sha1 TEXT,
+    ip TEXT, logon_id TEXT, session_id INTEGER, src_table TEXT, src_rowid INTEGER, src_title TEXT, details TEXT
+);
+CREATE INDEX mimir_events_user_ts ON mimir_events(user, ts);
+CREATE TABLE mimir_users (user TEXT PRIMARY KEY, name TEXT, sids TEXT, events INTEGER, sessions INTEGER,
+                          first_ts REAL, last_ts REAL, is_system INTEGER);
+CREATE TABLE mimir_sessions (id INTEGER PRIMARY KEY, user TEXT, kind TEXT, start REAL, end REAL, end_known INTEGER,
+                             ip TEXT, logon_id TEXT, workstation TEXT, events TEXT);
+"""
+
+
+@dataclass
+class Session:
+    user: str
+    kind: str
+    start: float
+    end: float | None = None
+    ip: str = ""
+    logon_id: str = ""
+    workstation: str = ""
+    events: list = field(default_factory=list)     # indexes into the event list (logon, logoff, rdp ...)
+    id: int = 0
+    disconnect: float | None = None
+
+
+def signature(case: Case) -> str:
+    tables = sorted((t["table_name"], t["row_count"]) for t in case.artifact_tables())
+    try:
+        yara = case.execute("SELECT COUNT(*) FROM yara_hits").fetchone()[0]
+    except Exception:
+        yara = 0
+    return json.dumps({"v": VERSION, "tables": tables, "yara": yara})
+
+
+def needs_build(case: Case) -> bool:
+    try:
+        case.execute("SELECT 1 FROM mimir_events LIMIT 1")
+    except Exception:
+        return True
+    return case.get_meta("mimir_signature") != signature(case)
+
+
+# =============================================================================
+def build(case: Case, progress=None) -> dict:
+    t0 = time.time()
+    progress = progress or (lambda m, d, t: None)
+    tables = [t for t in case.artifact_tables() if extractors_for(t)]
+    events: list[Event] = []
+    per_source: dict[str, int] = {}
+    for i, t in enumerate(tables):
+        progress(f"Reading {t['title']}", i, len(tables) + 2)
+        n0 = len(events)
+        try:
+            events.extend(extractors_for(t)(case, t))
+        except Exception as e:                       # one odd table must not stop the rest
+            log.exception("Mimir: %s failed", t["table_name"])
+            case.log(f"Mimir: could not read {t['title']}: {e}")
+        per_source[t["title"]] = len(events) - n0
+    n0 = len(events)
+    events.extend(yara_events(case))
+    if len(events) > n0:
+        per_source["YARA matches"] = len(events) - n0
+    events.sort(key=lambda e: e.ts)
+
+    progress("Matching users and sessions", len(tables), len(tables) + 2)
+    sid_names = _resolve_sids(events)
+    sessions = _build_sessions(events)
+    inferred = _infer_from_sessions(events, sessions)
+
+    progress("Writing the Mimir index", len(tables) + 1, len(tables) + 2)
+    _write(case, events, sessions, sid_names)
+    stats = {"events": len(events), "sessions": len(sessions), "inferred": inferred, "sources": per_source,
+             "seconds": round(time.time() - t0, 1), "built": utc_now()}
+    case.set_meta("mimir_signature", signature(case))
+    case.set_meta("mimir_stats", json.dumps(stats))
+    case.log(f"Mimir index built: {len(events)} events, {len(sessions)} sessions, {inferred} attributed by session, "
+             f"{stats['seconds']} s")
+    return stats
+
+
+def _resolve_sids(events: list[Event]) -> dict[str, str]:
+    """SID -> account name from records that carry both (e.g. 4624 TargetUserSid + TargetUserName)."""
+    names: dict[str, str] = {}
+    for e in events:          # only where the record itself names both (not users attributed from a path)
+        if e.sid and e.user and e.attribution == "direct" and e.sid.upper().startswith("S-1-5-21-"):
+            names.setdefault(e.sid.upper(), e.user)
+    for e in events:                                   # accounts created / changed: 4720 TargetSid -> TargetUserName
+        tsid, target = e.details.get("target_sid"), e.details.get("target")
+        if e.action == "account_change" and tsid and target and "\\" not in target:
+            names.setdefault(tsid.upper(), target.lower())
+    for e in events:
+        if e.sid and not e.user and e.sid.upper() in names:
+            e.user = names[e.sid.upper()]
+            e.attribution = e.attribution or "direct"
+        msid = e.details.get("member_sid")
+        if msid and e.details.get("member") == msid and msid.upper() in names:
+            e.details["member"] = names[msid.upper()]
+            e.summary = e.summary.replace(msid, names[msid.upper()])
+    return names
+
+
+def _build_sessions(events: list[Event]) -> list[Session]:
+    sessions: list[Session] = []
+    by_logon: dict[tuple[str, str], Session] = {}
+    for i, e in enumerate(events):
+        if not e.user:
+            continue
+        if e.action == "logon":
+            kind = {"2": "Interactive", "3": "Network", "7": "Unlock", "10": "RDP", "11": "Cached interactive"}.get(
+                e.details.get("logon_type", ""), "Other")
+            if kind == "Network" and not e.ip:
+                continue                                        # local network logons: noise
+            s = Session(e.user, kind, e.ts, ip=e.ip, logon_id=e.logon_id,
+                        workstation=e.details.get("workstation", ""), events=[i])
+            sessions.append(s)
+            if e.logon_id:
+                by_logon[(e.user, e.logon_id.lower())] = s
+        elif e.action == "logoff" and e.logon_id:
+            s = by_logon.get((e.user, e.logon_id.lower()))
+            if s and s.end is None and e.ts >= s.start:
+                s.end = e.ts
+                s.events.append(i)
+        elif e.action in ("rdp_logon", "rdp_reconnect", "rdp_auth"):
+            # attach to the Security RDP logon of the same user close in time, else open an RDP session
+            near = [s for s in sessions if s.user == e.user and s.kind == "RDP" and abs(s.start - e.ts) <= 120]
+            if near:
+                near[-1].events.append(i)
+                near[-1].ip = near[-1].ip or e.ip
+            elif e.action != "rdp_auth":
+                sessions.append(Session(e.user, "RDP", e.ts, ip=e.ip, events=[i]))
+        elif e.action in ("rdp_logoff", "rdp_disconnect"):
+            open_rdp = [s for s in sessions if s.user == e.user and s.kind == "RDP" and s.start <= e.ts
+                        and (s.end is None or s.end > e.ts)]
+            if open_rdp:
+                open_rdp[-1].events.append(i)
+                if e.action == "rdp_logoff":
+                    open_rdp[-1].end = e.ts
+                else:
+                    open_rdp[-1].disconnect = e.ts          # the logoff (4634), if recorded, ends the session
+    # sessions without a logoff end at the user's next logon of the same kind, or after 12 h
+    sessions.sort(key=lambda s: s.start)
+    for s in sessions:
+        if s.end is None and s.disconnect:
+            s.end = s.disconnect
+        if s.end is None:
+            nxt = [o.start for o in sessions if o.user == s.user and o.kind == s.kind and o.start > s.start]
+            s.end = min([s.start + 12 * 3600] + nxt)
+            s.events.append(-1)                                  # marker: end not recorded
+    for n, s in enumerate(sessions, 1):
+        s.id = n
+    return sessions
+
+
+def _infer_from_sessions(events: list[Event], sessions: list[Session]) -> int:
+    """Events nobody is named in (Prefetch, ShimCache, services installed as SYSTEM, ...): attribute to a user when
+    exactly one user had an interactive / RDP session at that moment. Marked as inferred ('session')."""
+    spans = sorted(((s.start, s.end, s.user, s.id) for s in sessions if s.kind in INFER_KINDS), key=lambda x: x[0])
+    starts = [x[0] for x in spans]
+    n = 0
+    for e in events:
+        system = not e.user and (not e.account or is_system_account(e.account.rsplit("\\", 1)[-1], e.sid))
+        hi = bisect.bisect_right(starts, e.ts)
+        active = {(u, sid) for (st, en, u, sid) in spans[max(0, hi - 200):hi] if st <= e.ts <= (en or st)}
+        users = {u for u, _ in active}
+        if e.user:
+            ids = [sid for u, sid in active if u == e.user]
+            e.details["session_id"] = ids[-1] if ids else None
+            continue
+        if system and len(users) == 1:
+            e.user = next(iter(users))
+            e.attribution = "session"
+            e.details["session_id"] = next(sid for u, sid in active if u == e.user)
+            if e.account:
+                e.details["recorded_account"] = e.account
+            n += 1
+    return n
+
+
+def _write(case: Case, events: list[Event], sessions: list[Session], sid_names: dict[str, str]) -> None:
+    with case._lock:
+        db = case.db
+        db.executescript(SCHEMA)
+        db.execute("BEGIN")
+        rows = []
+        for i, e in enumerate(events):
+            rows.append((i + 1, e.ts, e.ts_kind, e.user, e.sid, e.account, e.attribution, e.action, e.lane, e.score,
+                         e.summary, e.path, e.path_key, e.name_key, e.sha1, e.ip, e.logon_id,
+                         e.details.get("session_id"), e.src_table, e.src_rowid, e.src_title,
+                         json.dumps(e.details, default=str)))
+        db.executemany("INSERT INTO mimir_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        db.executemany("INSERT INTO mimir_sessions VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       [(s.id, s.user, s.kind, s.start, s.end, 0 if -1 in s.events else 1, s.ip, s.logon_id,
+                         s.workstation, json.dumps([i + 1 for i in s.events if i >= 0])) for s in sessions])
+        users: dict[str, dict] = {}
+        for e in events:
+            if not e.user:
+                continue
+            u = users.setdefault(e.user, {"events": 0, "first": e.ts, "last": e.ts, "sids": set()})
+            u["events"] += 1
+            u["first"], u["last"] = min(u["first"], e.ts), max(u["last"], e.ts)
+            if e.sid and e.sid.upper().startswith("S-1-5-21-") and e.attribution != "session":
+                u["sids"].add(e.sid.upper())
+        for sid, name in sid_names.items():
+            if name in users:
+                users[name]["sids"].add(sid)
+        db.executemany("INSERT INTO mimir_users VALUES (?,?,?,?,?,?,?,?)",
+                       [(k, k, json.dumps(sorted(v["sids"])), v["events"],
+                         sum(1 for s in sessions if s.user == k), v["first"], v["last"],
+                         1 if is_system_account(k) else 0) for k, v in users.items()])
+        db.execute("COMMIT")
+
+
+# ============================================================================= queries
+def stats(case: Case) -> dict:
+    try:
+        return json.loads(case.get_meta("mimir_stats") or "{}")
+    except ValueError:
+        return {}
+
+
+def users(case: Case) -> list[dict]:
+    rows = case.execute("SELECT user, sids, events, sessions, first_ts, last_ts, is_system FROM mimir_users "
+                        "ORDER BY is_system, sessions DESC, events DESC").fetchall()
+    return [{"user": u, "sids": json.loads(s or "[]"), "events": n, "sessions": ns, "first": f, "last": la,
+             "system": bool(sy)} for u, s, n, ns, f, la, sy in rows]
+
+
+def sessions(case: Case, user: str) -> list[dict]:
+    rows = case.execute("SELECT id, kind, start, end, end_known, ip, logon_id, workstation, events FROM mimir_sessions "
+                        "WHERE user = ? ORDER BY start", (user,)).fetchall()
+    return [{"id": i, "kind": k, "start": s, "end": e, "end_known": bool(ek), "ip": ip, "logon_id": lid,
+             "workstation": ws, "events": json.loads(ev or "[]")} for i, k, s, e, ek, ip, lid, ws, ev in rows]
+
+
+COLS = ("id", "ts", "ts_kind", "user", "sid", "account", "attribution", "action", "lane", "score", "summary", "path",
+        "path_key", "name_key", "sha1", "ip", "logon_id", "session_id", "src_table", "src_rowid", "src_title",
+        "details")
+
+
+def events(case: Case, user: str, start: float | None = None, end: float | None = None,
+           show_all: bool = False) -> list[dict]:
+    """All of the user's events in the window (each with 'noise': below the threshold); repeats collapsed."""
+    sql = f"SELECT {', '.join(COLS)} FROM mimir_events WHERE user = ?"
+    params: list = [user]
+    if start is not None:
+        sql += " AND ts >= ?"
+        params.append(start)
+    if end is not None:
+        sql += " AND ts <= ?"
+        params.append(end)
+    out: list[dict] = []
+    last: dict[tuple, dict] = {}
+    for row in case.execute(sql + " ORDER BY ts", params).fetchall():
+        e = dict(zip(COLS, row))
+        e["details"] = json.loads(e["details"] or "{}")
+        e["noise"] = e["score"] < MIN_SCORE
+        key = (e["action"], e["summary"], e["src_title"])
+        prev = last.get(key)
+        if prev and e["ts"] - prev["last_ts"] <= 600 and e["lane"] != ALERTS:   # same thing again within 10 min
+            prev["count"] += 1
+            prev["last_ts"] = e["ts"]
+            prev["collapsed"].append(e["id"])
+            continue
+        e["count"], e["last_ts"], e["collapsed"] = 1, e["ts"], []
+        last[key] = e
+        out.append(e)
+    return out if show_all else out
+
+
+__all__ = ["build", "needs_build", "users", "sessions", "events", "stats", "LANES", "MIN_SCORE"]

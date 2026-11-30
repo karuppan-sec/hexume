@@ -17,11 +17,12 @@ from pathlib import Path
 from PySide6.QtCore import QModelIndex, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHeaderView, QLineEdit, QPushButton,
-                               QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QTextBrowser,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView,
+                               QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core.eventlogs import ensure_groups, is_event_log_table
 from . import theme
+from .mimir_view import MimirView
 from .sql_model import SqliteTableModel
 from .widgets import PageHeader, glyph_icon, hbox, label
 from .workers import Task
@@ -207,9 +208,15 @@ class ArtifactsPage(QWidget):
         inner.setStretchFactor(1, 1)
         rl.addWidget(inner, 1)
 
+        self.mimir = MimirView(state)                       # per-user stories (top entry of the tree)
+        self.mimir.openSource.connect(self.open_source)
+        self.right_stack = QStackedWidget()
+        self.right_stack.addWidget(right)
+        self.right_stack.addWidget(self.mimir)
+
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.tree)
-        split.addWidget(right)
+        split.addWidget(self.right_stack)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([280, 1100])
@@ -233,6 +240,8 @@ class ArtifactsPage(QWidget):
     def _key(entry: dict | None):
         if not entry:
             return None
+        if entry.get("mimir"):
+            return ("__mimir__", None)
         view = entry.get("view")
         return entry["table_name"], (view["value"] if view else None)
 
@@ -249,6 +258,8 @@ class ArtifactsPage(QWidget):
         self.title.setText("Select a table")
         self.count.setText("")
         self._show_empty()
+        self.mimir.reset()
+        self.right_stack.setCurrentIndex(0)
         if not case:
             return
         tables = case.artifact_tables()
@@ -267,6 +278,18 @@ class ArtifactsPage(QWidget):
         self.table.setModel(self.model)
         self.table.selectionModel().currentRowChanged.connect(self._row_selected)
         select = None
+        if tables:
+            mi = QTreeWidgetItem(["Mimir", ""])
+            mi.setData(0, Qt.UserRole, {"mimir": True})
+            fm = mi.font(0)
+            fm.setWeight(fm.Weight.DemiBold)
+            mi.setFont(0, fm)
+            mi.setForeground(0, QColor(theme.ACCENT))
+            mi.setIcon(0, glyph_icon("search", theme.ACCENT, 14))
+            mi.setToolTip(0, "Per-user stories stitched together from every artifact")
+            self.tree.addTopLevelItem(mi)
+            if keep == ("__mimir__", None):
+                select = mi
         for category, items in groupby(tables, key=lambda t: t["category"]):
             items = list(items)
             cat = QTreeWidgetItem([category, f"{sum(t['row_count'] or 0 for t in items):,}"])
@@ -307,6 +330,11 @@ class ArtifactsPage(QWidget):
         if not e or not self.model:
             return
         self.current = e
+        if e.get("mimir"):
+            self.right_stack.setCurrentWidget(self.mimir)
+            self.mimir.prepare()
+            return
+        self.right_stack.setCurrentIndex(0)
         v = e.get("view")
         self.search.blockSignals(True)
         self.search.clear()
@@ -321,6 +349,8 @@ class ArtifactsPage(QWidget):
         self.detail.setHtml(f"<p style='color:{theme.TERTIARY}'>Select a row to inspect it.</p>")
 
     def _total(self) -> int:
+        if self.current and self.current.get("mimir"):
+            return 0
         v = self.current.get("view") if self.current else None
         return (v["row_count"] if v else self.current["row_count"]) or 0 if self.current else 0
 
@@ -329,6 +359,24 @@ class ArtifactsPage(QWidget):
             total = self._total()
             n = self.model.total
             self.count.setText(f"{n:,} of {total:,} rows" if self.model.filter_text else f"{total:,} rows")
+
+    # -- Mimir: open the evidence behind a story step -----------------------------
+    def open_source(self, table: str, rowid: int):
+        target = None
+        for i in range(self.tree.topLevelItemCount()):
+            cat = self.tree.topLevelItem(i)
+            for j in range(cat.childCount()):
+                e = cat.child(j).data(0, Qt.UserRole) or {}
+                if e.get("table_name") == table and not e.get("view"):
+                    target = cat.child(j)
+        if target is None:
+            self.mimir.status.setText("That record is not in an artifact table (see the YARA page).")
+            return
+        self.tree.setCurrentItem(target)
+        row = self.state.case.execute(f'SELECT COUNT(*) FROM "{table}" WHERE rowid < ?', (rowid,)).fetchone()[0]
+        idx = self.model.index(row, 0)
+        self.table.setCurrentIndex(idx)
+        self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
 
     # -- search ----------------------------------------------------------------
     def _apply_search(self):
