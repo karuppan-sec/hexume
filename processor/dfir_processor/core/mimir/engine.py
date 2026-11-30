@@ -1,10 +1,14 @@
-"""Mimir index: normalised events, users and logon sessions, stored in case.db.
+"""Mimir index: facts, users and logon sessions, stored in case.db.
 
-build(case)            read every artifact table once, write mimir_events / mimir_users / mimir_sessions
-needs_build(case)      the artifact tables changed since the last build
+build(case)            read every artifact table once, write mimir_facts / mimir_users / mimir_sessions
+needs_build(case)      the artifact tables changed since the last build (or the index format did)
 users(case)            accounts with activity (system accounts last)
 sessions(case, user)   logon sessions of one user
-events(case, user, start, end, show_all)   the user's timeline in a window, noise filtered, repeats collapsed
+events(case, user, start, end)   the user's facts in a window (with 'noise' flags), repeats collapsed
+coverage(case)         which questions this evidence can answer, and why not where it cannot
+
+A fact's time is an interval (t0, t1) derived from its knowledge-base entry: exact facts have t0 == t1, "about"
+facts a window around the recorded time, "at or before" facts no start (t0 NULL).
 """
 
 from __future__ import annotations
@@ -16,24 +20,30 @@ import time
 from dataclasses import dataclass, field
 
 from ..case import Case, utc_now
-from .extract import ALERTS, LANES, Event, extractors_for, yara_events
+from pathlib import Path
+
+from . import kb as knowledge
+from .extract import Event, extractors_for, yara_events
+from .kb import ALERTS, LANES
 from .util import is_system_account
 
 log = logging.getLogger("dfir.mimir")
-VERSION = "1"
+VERSION = "2"                                                          # 2: facts with knowledge-base keys
 INFER_KINDS = {"Interactive", "RDP", "Unlock", "Cached interactive"}   # sessions used to infer who did something
 MIN_SCORE = 30                                                         # default noise threshold
 
 SCHEMA = """
 DROP TABLE IF EXISTS mimir_events;
+DROP TABLE IF EXISTS mimir_facts;
 DROP TABLE IF EXISTS mimir_users;
 DROP TABLE IF EXISTS mimir_sessions;
-CREATE TABLE mimir_events (
-    id INTEGER PRIMARY KEY, ts REAL, ts_kind TEXT, user TEXT, sid TEXT, account TEXT, attribution TEXT,
-    action TEXT, lane TEXT, score INTEGER, summary TEXT, path TEXT, path_key TEXT, name_key TEXT, sha1 TEXT,
-    ip TEXT, logon_id TEXT, session_id INTEGER, src_table TEXT, src_rowid INTEGER, src_title TEXT, details TEXT
+CREATE TABLE mimir_facts (
+    id INTEGER PRIMARY KEY, ts REAL, t0 REAL, t1 REAL, kb TEXT, grp TEXT, user TEXT, sid TEXT, account TEXT,
+    attribution TEXT, action TEXT, lane TEXT, score INTEGER, summary TEXT, path TEXT, path_key TEXT, name_key TEXT,
+    sha1 TEXT, ip TEXT, logon_id TEXT, session_id INTEGER, src_table TEXT, src_rowid INTEGER, src_title TEXT,
+    details TEXT
 );
-CREATE INDEX mimir_events_user_ts ON mimir_events(user, ts);
+CREATE INDEX mimir_facts_user_ts ON mimir_facts(user, ts);
 CREATE TABLE mimir_users (user TEXT PRIMARY KEY, name TEXT, sids TEXT, events INTEGER, sessions INTEGER,
                           first_ts REAL, last_ts REAL, is_system INTEGER);
 CREATE TABLE mimir_sessions (id INTEGER PRIMARY KEY, user TEXT, kind TEXT, start REAL, end REAL, end_known INTEGER,
@@ -66,7 +76,7 @@ def signature(case: Case) -> str:
 
 def needs_build(case: Case) -> bool:
     try:
-        case.execute("SELECT 1 FROM mimir_events LIMIT 1")
+        case.execute("SELECT 1 FROM mimir_facts LIMIT 1")
     except Exception:
         return True
     return case.get_meta("mimir_signature") != signature(case)
@@ -215,11 +225,12 @@ def _write(case: Case, events: list[Event], sessions: list[Session], sid_names: 
         db.execute("BEGIN")
         rows = []
         for i, e in enumerate(events):
-            rows.append((i + 1, e.ts, e.ts_kind, e.user, e.sid, e.account, e.attribution, e.action, e.lane, e.score,
-                         e.summary, e.path, e.path_key, e.name_key, e.sha1, e.ip, e.logon_id,
+            t0, t1 = e.interval
+            rows.append((i + 1, e.ts, t0, t1, e.kb, e.group, e.user, e.sid, e.account, e.attribution, e.action,
+                         e.lane, e.score, e.summary, e.path, e.path_key, e.name_key, e.sha1, e.ip, e.logon_id,
                          e.details.get("session_id"), e.src_table, e.src_rowid, e.src_title,
                          json.dumps(e.details, default=str)))
-        db.executemany("INSERT INTO mimir_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        db.executemany(f"INSERT INTO mimir_facts VALUES ({', '.join('?' * 25)})", rows)
         db.executemany("INSERT INTO mimir_sessions VALUES (?,?,?,?,?,?,?,?,?,?)",
                        [(s.id, s.user, s.kind, s.start, s.end, 0 if -1 in s.events else 1, s.ip, s.logon_id,
                          s.workstation, json.dumps([i + 1 for i in s.events if i >= 0])) for s in sessions])
@@ -264,15 +275,15 @@ def sessions(case: Case, user: str) -> list[dict]:
              "workstation": ws, "events": json.loads(ev or "[]")} for i, k, s, e, ek, ip, lid, ws, ev in rows]
 
 
-COLS = ("id", "ts", "ts_kind", "user", "sid", "account", "attribution", "action", "lane", "score", "summary", "path",
-        "path_key", "name_key", "sha1", "ip", "logon_id", "session_id", "src_table", "src_rowid", "src_title",
-        "details")
+COLS = ("id", "ts", "t0", "t1", "kb", "grp", "user", "sid", "account", "attribution", "action", "lane", "score",
+        "summary", "path", "path_key", "name_key", "sha1", "ip", "logon_id", "session_id", "src_table", "src_rowid",
+        "src_title", "details")
 
 
 def events(case: Case, user: str, start: float | None = None, end: float | None = None,
            show_all: bool = False) -> list[dict]:
-    """All of the user's events in the window (each with 'noise': below the threshold); repeats collapsed."""
-    sql = f"SELECT {', '.join(COLS)} FROM mimir_events WHERE user = ?"
+    """All of the user's facts in the window (each with 'noise': below the threshold); repeats collapsed."""
+    sql = f"SELECT {', '.join(COLS)} FROM mimir_facts WHERE user = ?"
     params: list = [user]
     if start is not None:
         sql += " AND ts >= ?"
@@ -285,6 +296,7 @@ def events(case: Case, user: str, start: float | None = None, end: float | None 
     for row in case.execute(sql + " ORDER BY ts", params).fetchall():
         e = dict(zip(COLS, row))
         e["details"] = json.loads(e["details"] or "{}")
+        e["group"] = e.pop("grp")
         e["noise"] = e["score"] < MIN_SCORE
         key = (e["action"], e["summary"], e["src_title"])
         prev = last.get(key)
@@ -296,7 +308,70 @@ def events(case: Case, user: str, start: float | None = None, end: float | None 
         e["count"], e["last_ts"], e["collapsed"] = 1, e["ts"], []
         last[key] = e
         out.append(e)
-    return out if show_all else out
+    return out
 
 
-__all__ = ["build", "needs_build", "users", "sessions", "events", "stats", "LANES", "MIN_SCORE"]
+# ============================================================================= coverage
+def _modules_with_tables(case: Case) -> set[str]:
+    """Processing modules that produced artifact tables (tables live under ez_output/<module>/)."""
+    out = set()
+    for t in case.artifact_tables():
+        parts = Path(t["source_csv"] or "").parts
+        if len(parts) > 1 and (t["row_count"] or 0) > 0:
+            out.add(parts[1])
+    return out
+
+
+def _why_missing(summary: dict, modules: tuple[str, ...], what: str) -> str:
+    states = {m: summary["modules"].get(m) for m in modules}
+    if any(s == "failed" for s in states.values()):
+        return f"{what}: processing failed (see the log)"
+    if all(s is None for s in states.values()):
+        return f"{what}: not processed"
+    return f"{what}: not in this evidence"
+
+
+def coverage(case: Case) -> list[dict]:
+    """What Mimir can answer with this evidence: [{"label", "ok", "detail"}], in display order."""
+    kb_counts = dict(case.execute("SELECT kb, COUNT(*) FROM mimir_facts GROUP BY kb").fetchall())
+    have = _modules_with_tables(case)
+    summary = case.processing_summary()
+
+    def any_kb(*prefixes):
+        return sum(n for k, n in kb_counts.items() if k.startswith(prefixes))
+
+    def names(*prefixes):
+        found = {knowledge.artifact(k).name for k, n in kb_counts.items() if n and k.startswith(prefixes)
+                 and k in knowledge.artifacts()}
+        return ", ".join(sorted(found))
+
+    out = []
+    out.append({"label": "Logons", "ok": "evtx" in have and bool(any_kb("evtx.security.46", "evtx.rdp.")),
+                "detail": "Security and remote desktop logs" if "evtx" in have
+                else _why_missing(summary, ("evtx",), "Event logs")})
+    exec_src = names("prefetch.", "amcache.", "registry.bam", "registry.userassist", "evtx.security.4688",
+                     "evtx.sysmon.1")
+    out.append({"label": "Execution", "ok": bool(exec_src),
+                "detail": exec_src or _why_missing(summary, ("prefetch", "amcache", "registry"), "Prefetch, Amcache, BAM")})
+    proc = any_kb("evtx.security.4688", "evtx.sysmon.1")
+    out.append({"label": "Process creation", "ok": bool(proc),
+                "detail": "Security 4688 / Sysmon" if proc else
+                ("4688 not audited and no Sysmon" if "evtx" in have else _why_missing(summary, ("evtx",), "Event logs"))})
+    files = any_kb("lnk.", "jumplist.")
+    out.append({"label": "Files opened", "ok": bool(files),
+                "detail": names("lnk.", "jumplist.") or _why_missing(summary, ("lnk", "jumplists"), "LNK / jump lists")})
+    web = any_kb("browser.")
+    out.append({"label": "Browser", "ok": bool(web),
+                "detail": "browser history and downloads" if web else _why_missing(summary, ("sqlite",), "Browsers")})
+    usb = any_kb("evtx.partition.", "evtx.kernelpnp.")
+    out.append({"label": "USB devices", "ok": bool(usb),
+                "detail": "device event logs" if usb else
+                ("no device events in the logs" if "evtx" in have else _why_missing(summary, ("evtx",), "Event logs"))})
+    pers = "evtx" in have or "registry" in have
+    out.append({"label": "Persistence", "ok": pers,
+                "detail": "services, tasks, Run keys" if pers else
+                _why_missing(summary, ("evtx", "registry"), "Event logs / registry")})
+    return out
+
+
+__all__ = ["build", "needs_build", "users", "sessions", "events", "stats", "coverage", "LANES", "MIN_SCORE"]

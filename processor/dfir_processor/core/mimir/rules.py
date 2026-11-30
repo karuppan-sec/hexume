@@ -61,7 +61,7 @@ def _step(evs: list[dict], label: str, reason: str = "") -> dict:
     evs = sorted(evs, key=lambda e: e["ts"])
     first = evs[0]
     return {"ts": first["ts"], "label": label, "reason": reason, "ids": [e["id"] for e in evs], "lane": first["lane"],
-            "ts_kind": first["ts_kind"], "attribution": first["attribution"], "sources": _sources(evs),
+            "kb": first["kb"], "attribution": first["attribution"], "sources": _sources(evs),
             "detail": first["summary"]}
 
 

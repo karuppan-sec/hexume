@@ -1,13 +1,17 @@
 """Mimir: per-user stories from the forensic artifacts.
 
 Reads the artifact tables in case.db (event logs, Prefetch, Amcache, ShimCache,
-registry, LNK / jump lists, browsers, YARA), puts them in one event shape with
-their source rows, ties them to users and logon sessions, filters noise, and
-links related events into short explained chains (rules.py).
+registry, LNK / jump lists, browsers, YARA) and turns every relevant row into a
+fact: what happened, when (as an interval), to what, by whom, from which source
+row, and what the source does and does not prove (knowledge.toml). Facts are tied
+to users and logon sessions, noise is filtered, and related facts are linked into
+short explained stories (rules.py).
 """
 
-from .engine import MIN_SCORE, build, events, needs_build, sessions, stats, users
-from .extract import LANES, TS_KINDS
+from . import kb
+from .engine import MIN_SCORE, build, coverage, events, needs_build, sessions, stats, users
+from .kb import LANES
 from .rules import chains
 
-__all__ = ["build", "needs_build", "users", "sessions", "events", "stats", "chains", "LANES", "TS_KINDS", "MIN_SCORE"]
+__all__ = ["build", "needs_build", "users", "sessions", "events", "stats", "coverage", "chains", "kb", "LANES",
+           "MIN_SCORE"]

@@ -1,10 +1,10 @@
-"""Extractors: artifact tables in case.db -> Mimir events (one common shape).
+"""Extractors: artifact tables in case.db -> Mimir facts (one common shape).
 
-Every event keeps a reference to its source row (table + rowid) so the story can
-always be checked against the evidence. Timestamps carry their meaning
-(`ts_kind`): an event-log time is exact, a ShimCache time is the file's
-modification time and NOT proof of execution, an Amcache time is roughly the
-first run, and so on.
+Every fact names its knowledge-base entry (`kb`, see knowledge.toml): that entry says
+which question the fact helps answer (its group and timeline lane), how its time must
+be read (exact, about, at or before, a file time) and what it does NOT prove. Every
+fact also keeps its source row (table + rowid), so it can always be checked against
+the evidence.
 """
 
 from __future__ import annotations
@@ -16,23 +16,8 @@ from typing import Iterator
 from .util import (EXECUTABLE, after, drive_of, find_col, first_path, is_system_account, name_key, parse_ts,
                    path_key, payload_fields, split_account, user_from_path, user_writable)
 
-# lanes of the timeline
-LOGON, EXEC, FILES, PERSIST, DEVICES, ALERTS = ("Logons", "Execution", "Files & web", "Persistence", "Devices",
-                                                "Alerts & accounts")
-LANES = [LOGON, EXEC, FILES, PERSIST, DEVICES, ALERTS]
-
-TS_KINDS = {
-    "exact": "time the event was recorded",
-    "run": "program run time (Prefetch)",
-    "first_run": "about the first run (Amcache entry written)",
-    "last_run": "last run (registry)",
-    "file_mtime": "file modification time - not proof that it ran",
-    "opened_last": "last opened (LNK / jump list modified)",
-    "opened_first": "first opened (LNK / jump list created)",
-    "key_written": "registry key last written - approximate",
-    "download": "download started",
-    "visit": "page visited",
-}
+from . import kb as knowledge
+from .kb import ALERTS, LANES  # noqa: F401  (timeline lanes come from the knowledge base)
 
 EXEC_ACTIONS = {"exec", "process_start", "run_mru"}
 # built-in tools attackers like to use ("living off the land"): worth showing even from C:\Windows
@@ -46,14 +31,14 @@ LOGON_TYPES = {"2": "Interactive", "3": "Network", "4": "Batch", "5": "Service",
 
 @dataclass
 class Event:
-    ts: float
+    """One fact: something an artifact shows happened, when, to what, and (if known) by whom."""
+    ts: float                  # the recorded time (see `kb` for what it means)
+    kb: str                    # knowledge-base entry, e.g. "prefetch.run"
     action: str
-    lane: str
     summary: str
     src_table: str
     src_rowid: int
     src_title: str
-    ts_kind: str = "exact"
     user: str = ""             # account name, lower case, no domain
     sid: str = ""
     account: str = ""          # as recorded, e.g. "WORKGROUP\\mojo" or "NT AUTHORITY\\SYSTEM"
@@ -64,6 +49,18 @@ class Event:
     logon_id: str = ""
     score: int = 20
     details: dict = field(default_factory=dict)
+
+    @property
+    def group(self) -> str:
+        return knowledge.artifact(self.kb).group
+
+    @property
+    def lane(self) -> str:
+        return knowledge.artifact(self.kb).lane
+
+    @property
+    def interval(self) -> tuple[float | None, float]:
+        return knowledge.interval(self.kb, self.ts)
 
     @property
     def path_key(self) -> str:
@@ -165,12 +162,26 @@ def evtx_events(case, t: dict) -> Iterator[Event]:
             yield e
 
 
+CHANNEL_KEYS = (("powershell", "powershell"), ("localsessionmanager", "rdp"), ("remoteconnectionmanager", "rdp"),
+                ("taskscheduler", "task"), ("windows defender", "defender"), ("partition", "partition"),
+                ("kernel-pnp", "kernelpnp"), ("sysmon", "sysmon"))
+
+
+def channel_key(ch: str) -> str:
+    """Knowledge-base prefix of an event-log channel: facts are keyed "evtx.<key>.<event id>"."""
+    ch = ch.lower()
+    if ch in ("security", "system"):
+        return ch
+    return next((k for frag, k in CHANNEL_KEYS if frag in ch), re.sub(r"[^a-z0-9]+", "", ch))
+
+
 def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
     from ..eventlogs import channel_title
     title = f"{channel_title(get('Channel'))} · {eid}"          # e.g. "Security · 4624"
+    kb = f"evtx.{channel_key(ch)}.{eid}"
 
-    def ev(action, lane, summary, score, **kw):
-        return Event(ts=ts, action=action, lane=lane, summary=summary, src_table=t["table_name"], src_rowid=rowid,
+    def ev(action, summary, score, **kw):
+        return Event(ts=ts, kb=kb, action=action, summary=summary, src_table=t["table_name"], src_rowid=rowid,
                      src_title=title, score=score, **kw)
 
     def pv(name, fallback=""):
@@ -190,20 +201,20 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
                     return None                                   # service / system logons: noise
                 remote = str(ltype) == "10" or (str(ltype) == "3" and ip not in LOCAL_IPS)
                 score = 70 if str(ltype) == "10" else 55 if remote else 35 if str(ltype) in ("2", "11") else 15
-                e = ev("logon", LOGON, f"Logon ({kind})" + (f" from {ip}" if ip not in LOCAL_IPS else ""), score,
+                e = ev("logon", f"Logon ({kind})" + (f" from {ip}" if ip not in LOCAL_IPS else ""), score,
                        ip="" if ip in LOCAL_IPS else ip, logon_id=lid,
                        details={"logon_type": str(ltype), "workstation": ws})
             elif eid == 4625:
-                e = ev("logon_failed", LOGON, f"Failed logon ({kind})" + (f" from {ip}" if ip not in LOCAL_IPS else ""),
+                e = ev("logon_failed", f"Failed logon ({kind})" + (f" from {ip}" if ip not in LOCAL_IPS else ""),
                        45, ip="" if ip in LOCAL_IPS else ip, details={"logon_type": str(ltype)})
             else:
-                e = ev("logoff", LOGON, "Logoff" + (f" ({kind})" if kind else ""), 20, logon_id=lid,
+                e = ev("logoff", "Logoff" + (f" ({kind})" if kind else ""), 20, logon_id=lid,
                        details={"logon_type": str(ltype)})
             return _set_user(e, account, pv("TargetUserSid"))
         if eid == 4648:
             target = pv("TargetUserName") or after("Target:", get("PayloadData1"))
             server = pv("TargetServerName") or after("TargetServerName:", get("PayloadData2"))
-            e = ev("explicit_creds", LOGON, f"Used explicit credentials of {target} for {server}", 50,
+            e = ev("explicit_creds", f"Used explicit credentials of {target} for {server}", 50,
                    path=pv("ProcessName") or get("ExecutableInfo"), details={"target": target, "server": server})
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
                              or get("UserName"), pv("SubjectUserSid"))
@@ -212,20 +223,20 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             cmd = pv("CommandLine") or get("ExecutableInfo")
             parent = pv("ParentProcessName") or after("Parent process:", get("PayloadData1"))
             score = 25 + (35 if user_writable(image) else 0) + (25 if PS_SUSPICIOUS.search(cmd or "") else 0)
-            e = ev("process_start", EXEC, f"Started {name_key(image) or image}" + (f" ({cmd[:120]})" if cmd else ""),
+            e = ev("process_start", f"Started {name_key(image) or image}" + (f" ({cmd[:120]})" if cmd else ""),
                    score, path=image, details={"command_line": cmd, "parent": parent, "refs": _refs_from_text(cmd)})
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
                              or get("UserName"), pv("SubjectUserSid"))
         if eid in (4697, 4698):
             if eid == 4697:
                 name, image = pv("ServiceName"), pv("ServiceFileName") or get("ExecutableInfo")
-                e = ev("service_install", PERSIST, f"Service installed: {name}", 80, path=first_path(image) or image,
+                e = ev("service_install", f"Service installed: {name}", 80, path=first_path(image) or image,
                        details={"service": name, "image": image, "refs": _refs_from_text(image)})
             else:
                 name, content = pv("TaskName") or after("TaskName:", get("PayloadData1")), \
                     pv("TaskContent") or after("TaskContent:", get("PayloadData2"))
                 cmd = (re.search(r"<Command>(.*?)</Command>", content or "", re.S) or [None, ""])[1]
-                e = ev("task_created", PERSIST, f"Scheduled task created: {name}", 75, path=first_path(cmd) or cmd,
+                e = ev("task_created", f"Scheduled task created: {name}", 75, path=first_path(cmd) or cmd,
                        details={"task": name, "command": cmd, "refs": _refs_from_text(cmd)})
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
                              or get("UserName"), pv("SubjectUserSid"))
@@ -238,19 +249,18 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             what = {4720: f"Created account {target}", 4722: f"Enabled account {target}",
                     4724: f"Reset password of {target}", 4740: f"Account {target} locked out"}.get(
                 eid, f"Added {member or target} to group {target}")
-            e = ev("account_change", ALERTS, what, 85 if eid in (4720, 4728, 4732, 4756) else 55,
+            e = ev("account_change", what, 85 if eid in (4720, 4728, 4732, 4756) else 55,
                    details={"target": target, "member": member, "member_sid": member_sid,
                             "target_sid": pv("TargetSid")})
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
                              or get("UserName"), pv("SubjectUserSid"))
         if eid in (4778, 4779):
             ip = pv("ClientAddress")
-            e = ev("rdp_reconnect" if eid == 4778 else "rdp_disconnect", LOGON,
-                   ("Session reconnected" if eid == 4778 else "Session disconnected") + (f" ({ip})" if ip else ""),
+            e = ev("rdp_reconnect" if eid == 4778 else "rdp_disconnect", ("Session reconnected" if eid == 4778 else "Session disconnected") + (f" ({ip})" if ip else ""),
                    40, ip=ip, logon_id=pv("LogonID"))
             return _set_user(e, pv("AccountName") and f"{pv('AccountDomain')}\\{pv('AccountName')}")
         if eid == 1102:
-            e = ev("log_cleared", ALERTS, "Security event log cleared", 95)
+            e = ev("log_cleared", "Security event log cleared", 95)
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
                              or get("UserName"), pv("SubjectUserSid"))
     if ch == "system":
@@ -258,17 +268,17 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             name = pv("ServiceName") or after("Name:", get("PayloadData1"))
             image = pv("ImagePath") or get("ExecutableInfo")
             score = 70 + (20 if user_writable(first_path(image)) or "psexe" in (name or "").lower() else 0)
-            e = ev("service_install", PERSIST, f"Service installed: {name}", score, path=first_path(image) or image,
+            e = ev("service_install", f"Service installed: {name}", score, path=first_path(image) or image,
                    details={"service": name, "image": image, "refs": _refs_from_text(image)})
             return _set_user(e, pv("AccountName") or after("Account:", get("PayloadData3")), get("UserId"))
         if eid == 104:
-            e = ev("log_cleared", ALERTS, f"Event log cleared: {pv('Channel') or 'System'}", 95)
+            e = ev("log_cleared", f"Event log cleared: {pv('Channel') or 'System'}", 95)
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
                              or get("UserName"), get("UserId"))
     if ch == "microsoft-windows-powershell/operational":
         script = pv("ScriptBlockText") or after("ScriptBlockText:", get("PayloadData2"))
         sus = PS_SUSPICIOUS.search(script or "")
-        e = ev("powershell", EXEC, ("Suspicious PowerShell: " if sus else "PowerShell script block: ")
+        e = ev("powershell", ("Suspicious PowerShell: " if sus else "PowerShell script block: ")
                + re.sub(r"\s+", " ", script or "")[:160], 85 if sus else 15,
                path=pv("Path") or after("Path:", get("PayloadData1")),
                details={"script": (script or "")[:4000], "suspicious": bool(sus), "refs": _refs_from_text(script)})
@@ -280,19 +290,18 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
                 25: "RDP reconnected"}[eid]
         if eid == 22:
             return None
-        e = ev({21: "rdp_logon", 23: "rdp_logoff", 24: "rdp_disconnect", 25: "rdp_reconnect"}[eid], LOGON,
-               what + (f" from {ip}" if ip and ip.upper() != "LOCAL" else ""), 65 if eid in (21, 25) else 30,
+        e = ev({21: "rdp_logon", 23: "rdp_logoff", 24: "rdp_disconnect", 25: "rdp_reconnect"}[eid], what + (f" from {ip}" if ip and ip.upper() != "LOCAL" else ""), 65 if eid in (21, 25) else 30,
                ip="" if (ip or "").upper() == "LOCAL" else ip, details={"session": pv("SessionID")})
         return _set_user(e, user)
     if "remoteconnectionmanager" in ch:
         ip = pv("Param3") or get("RemoteHost")
         user = (pv("Param2") and f"{pv('Param2')}\\{pv('Param1')}") or get("UserName")
-        e = ev("rdp_auth", LOGON, f"RDP authentication succeeded from {ip}", 60, ip=ip)
+        e = ev("rdp_auth", f"RDP authentication succeeded from {ip}", 60, ip=ip)
         return _set_user(e, user)
     if "taskscheduler" in ch:
         task = pv("TaskName") or after("Task:", get("PayloadData1"))
         if eid == 106:
-            e = ev("task_created", PERSIST, f"Scheduled task registered: {task}", 70, details={"task": task,
+            e = ev("task_created", f"Scheduled task registered: {task}", 70, details={"task": task,
                                                                                                "refs": [task.rsplit("\\", 1)[-1].lower()]})
         else:
             return None
@@ -302,29 +311,29 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             path = (pv("Path") or get("ExecutableInfo"))
             path = re.sub(r"^(file|containerfile):_", "", path or "", flags=re.I).split(";")[0]
             threat = pv("Threat Name") or after("Malware name:", get("PayloadData1"))
-            e = ev("malware", ALERTS, ("Defender detected " if eid == 1116 else "Defender acted on ") + f"{threat}",
+            e = ev("malware", ("Defender detected " if eid == 1116 else "Defender acted on ") + f"{threat}",
                    95, path=path, details={"threat": threat, "process": pv("Process Name")})
             return _set_user(e, pv("Detection User") or get("UserName"))
         if eid == 5001:
-            e = ev("defender_disabled", ALERTS, "Defender real-time protection disabled", 90)
+            e = ev("defender_disabled", "Defender real-time protection disabled", 90)
             return _set_user(e, "", get("UserId"))
     if "partition" in ch:
         model = pv("Model") or after("Model:", get("PayloadData1"))
         serial = pv("SerialNumber") or after("SerialNumber:", get("PayloadData4"))
-        return ev("usb", DEVICES, f"Storage device connected: {model}" + (f" (S/N {serial})" if serial else ""), 50,
+        return ev("usb", f"Storage device connected: {model}" + (f" (S/N {serial})" if serial else ""), 50,
                   details={"model": model, "serial": serial})
     if "kernel-pnp" in ch:
         dev = pv("DeviceInstanceId") or get("PayloadData1")
         if "usbstor" not in (dev or "").lower():
             return None
-        return ev("usb", DEVICES, f"USB storage device configured: {dev}", 45, details={"device": dev})
+        return ev("usb", f"USB storage device configured: {dev}", 45, details={"device": dev})
     if "sysmon" in ch:
         if eid == 1:
             image, cmd = pv("Image"), pv("CommandLine")
             hashes = pv("Hashes")
             sha1 = (re.search(r"SHA1=([0-9a-f]{40})", hashes or "", re.I) or [None, ""])[1].lower()
             score = 25 + (35 if user_writable(image) else 0) + (25 if PS_SUSPICIOUS.search(cmd or "") else 0)
-            e = ev("process_start", EXEC, f"Started {name_key(image)}" + (f" ({cmd[:120]})" if cmd else ""), score,
+            e = ev("process_start", f"Started {name_key(image)}" + (f" ({cmd[:120]})" if cmd else ""), score,
                    path=image, sha1=sha1, details={"command_line": cmd, "parent": pv("ParentImage"),
                                                    "refs": _refs_from_text(cmd)})
             return _set_user(e, pv("User"))
@@ -332,7 +341,7 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             target = pv("TargetFilename")
             if not user_writable(target):
                 return None
-            e = ev("file_created", FILES, f"File created: {target}", 40 if EXECUTABLE.search(target) else 20,
+            e = ev("file_created", f"File created: {target}", 40 if EXECUTABLE.search(target) else 20,
                    path=target, details={"process": pv("Image")})
             return _set_user(e, pv("User"), path_hint=target)
     return None
@@ -349,8 +358,8 @@ def prefetch_events(case, t: dict) -> Iterator[Event]:
         if ts is None or not name:
             continue
         uw = user_writable(name)
-        e = Event(ts=ts, action="exec", lane=EXEC, summary=f"Ran {name_key(name) or name}", src_table=t["table_name"],
-                  src_rowid=rowid, src_title=t["title"], ts_kind="run", path=name,
+        e = Event(ts=ts, kb="prefetch.run", action="exec", summary=f"Ran {name_key(name) or name}",
+                  src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], path=name,
                   score=55 if uw else (32 if name_key(name) in LOLBINS else 12),
                   details={"source": "Prefetch"})
         yield _set_user(e, path_hint=name)
@@ -374,8 +383,8 @@ def amcache_events(case, t: dict) -> Iterator[Event]:
         h = re.sub(r"^0000", "", str(v.get(sha1) or "")).lower() if sha1 else ""
         os_part = str(v.get(oscomp) or "").lower() in ("true", "1") if oscomp else False
         uw = user_writable(path)
-        e = Event(ts=ts, action="exec", lane=EXEC, summary=f"Ran {name_key(path)} (first seen)",
-                  src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], ts_kind="first_run", path=path,
+        e = Event(ts=ts, kb="amcache.entry", action="exec", summary=f"On the system: {name_key(path)} (Amcache)",
+                  src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], path=path,
                   sha1=h if len(h) == 40 else "", score=8 if os_part else (55 if uw else 15),
                   details={"source": "Amcache"})
         yield _set_user(e, path_hint=path)
@@ -393,8 +402,8 @@ def shimcache_events(case, t: dict) -> Iterator[Event]:
         ts, p = parse_ts(v.get(when)), str(v.get(path) or "")
         if ts is None or not p:
             continue
-        e = Event(ts=ts, action="shimcache", lane=EXEC, summary=f"Present on the system: {name_key(p)}",
-                  src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], ts_kind="file_mtime", path=p,
+        e = Event(ts=ts, kb="shimcache.entry", action="shimcache", summary=f"Seen by Windows: {name_key(p)} (ShimCache)",
+                  src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], path=p,
                   score=25 if user_writable(p) else 5,
                   details={"source": "ShimCache", "executed_flag": str(v.get(executed) or "") if executed else ""})
         yield _set_user(e, path_hint=p)
@@ -423,8 +432,8 @@ def registry_events(case, t: dict) -> Iterator[Event]:
             prog = get(vname) or get(vd)
             if ts is None or not prog:
                 continue
-            e = Event(ts=ts, action="exec", lane=EXEC, summary=f"Ran {name_key(prog) or prog} (UserAssist)",
-                      ts_kind="last_run", path=prog, score=50 if user_writable(prog) else 18,
+            e = Event(ts=ts, kb="registry.userassist", action="exec", summary=f"Ran {name_key(prog) or prog} (UserAssist)",
+                      path=prog, score=50 if user_writable(prog) else 18,
                       details={"source": "UserAssist"}, **base)
             e.user, e.attribution = hive_user, "direct" if hive_user else ""
             yield e
@@ -434,7 +443,7 @@ def registry_events(case, t: dict) -> Iterator[Event]:
             sid = (re.search(r"(S-1-5-21-[\d-]+)", get(key)) or [None, ""])[1]
             if ts is None or not prog or not prog.startswith(("\\", "C:", "c:")):
                 continue
-            e = Event(ts=ts, action="exec", lane=EXEC, summary=f"Ran {name_key(prog)} (BAM)", ts_kind="last_run",
+            e = Event(ts=ts, kb="registry.bam", action="exec", summary=f"Ran {name_key(prog)} (BAM)",
                       path=prog, sid=sid, attribution="direct" if sid else "",
                       score=55 if user_writable(prog) else 14, details={"source": "BAM"}, **base)
             if not sid:
@@ -445,8 +454,8 @@ def registry_events(case, t: dict) -> Iterator[Event]:
             cmd = get(vd)
             if ts is None or not cmd or get(vname).lower() == "mrulist":
                 continue
-            e = Event(ts=ts, action="run_mru", lane=EXEC, summary=f"Typed in Run box: {cmd[:120]}",
-                      ts_kind="key_written", path=first_path(cmd) or cmd, score=45,
+            e = Event(ts=ts, kb="registry.runmru", action="run_mru", summary=f"Typed in Run box: {cmd[:120]}",
+                      path=first_path(cmd) or cmd, score=45,
                       details={"command": cmd, "refs": _refs_from_text(cmd)}, **base)
             e.user, e.attribution = hive_user, "direct" if hive_user else ""
             yield e
@@ -456,8 +465,8 @@ def registry_events(case, t: dict) -> Iterator[Event]:
             if ts is None or not cmd:
                 continue
             target = first_path(cmd) or cmd
-            e = Event(ts=ts, action="run_key", lane=PERSIST, summary=f"Autostart entry {get(vname)}: {cmd[:120]}",
-                      ts_kind="key_written", path=target, score=75 if user_writable(target) else 25,
+            e = Event(ts=ts, kb="registry.runkey", action="run_key", summary=f"Autostart entry {get(vname)}: {cmd[:120]}",
+                      path=target, score=75 if user_writable(target) else 25,
                       details={"entry": get(vname), "command": cmd, "refs": _refs_from_text(cmd)}, **base)
             if hive_user:
                 e.user, e.attribution = hive_user, "direct"
@@ -496,9 +505,9 @@ def lnk_events(case, t: dict, jumplist: bool = False) -> Iterator[Event]:
         if created and parse_ts(get(created)) and (not times or abs(parse_ts(get(created)) - times[0][1]) > 60):
             times.append(("opened_first", parse_ts(get(created))))
         for kind, ts in times:
-            e = Event(ts=ts, action="file_open", lane=FILES,
+            e = Event(ts=ts, kb=f"{'jumplist' if jumplist else 'lnk'}.{kind}", action="file_open",
                       summary=f"Opened {target}{where}{via}" + (" (first time)" if kind == "opened_first" else ""),
-                      src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], ts_kind=kind, path=target,
+                      src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], path=target,
                       score=score, details={"source": "Jump list" if jumplist else "LNK",
                                             "removable": bool(removable), "volume": get(label)})
             e.user = user_from_path(get(src))
@@ -523,9 +532,9 @@ def browser_events(case, t: dict) -> Iterator[Event]:
             if ts is None or not path:
                 continue
             u = str(v.get(url) or "") if url else ""
-            e = Event(ts=ts, action="download", lane=FILES,
+            e = Event(ts=ts, kb="browser.download", action="download",
                       summary=f"Downloaded {name_key(path)}" + (f" from {u[:120]}" if u else ""),
-                      src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], ts_kind="download", path=path,
+                      src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], path=path,
                       score=55 if EXECUTABLE.search(path) else 30, details={"url": u})
             yield _set_user(e, path_hint=str(v.get(src) or "") or path)
     elif url and visit:                                             # history: context only, low score
@@ -536,8 +545,8 @@ def browser_events(case, t: dict) -> Iterator[Event]:
             u = str(v.get(url) or "")
             if ts is None or not u.startswith(("http", "file")):
                 continue
-            e = Event(ts=ts, action="web_visit", lane=FILES, summary=f"Visited {u[:140]}", src_table=t["table_name"],
-                      src_rowid=rowid, src_title=t["title"], ts_kind="visit", score=8,
+            e = Event(ts=ts, kb="browser.visit", action="web_visit", summary=f"Visited {u[:140]}",
+                      src_table=t["table_name"], src_rowid=rowid, src_title=t["title"], score=8,
                       details={"url": u, "title": str(v.get(title) or "") if title else "",
                                "refs": _refs_from_text(u)})
             yield _set_user(e, path_hint=str(v.get(src) or ""))
@@ -552,8 +561,8 @@ def yara_events(case) -> Iterator[Event]:
         ts = parse_ts(mtime)
         if ts is None:
             continue
-        e = Event(ts=ts, action="yara", lane=ALERTS, summary=f"YARA rule {rule} matched {name_key(path)}",
-                  src_table="yara_hits", src_rowid=rid, src_title="YARA matches", ts_kind="file_mtime", path=path or "",
+        e = Event(ts=ts, kb="yara.match", action="yara", summary=f"YARA rule {rule} matched {name_key(path)}",
+                  src_table="yara_hits", src_rowid=rid, src_title="YARA matches", path=path or "",
                   score=80, details={"rule": rule})
         yield _set_user(e, path_hint=path)
 

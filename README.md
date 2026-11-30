@@ -235,10 +235,16 @@ palette matches the Imager's).
    work within it. Instant search highlights matching cells (matched text in find-yellow) and the term in every
    field of the row inspector; lazy paging keeps large $MFT / event-log tables responsive. YARA matches with rule,
    path, SHA-256 and match offsets.
-5. **Mimir** (top entry of the Artifacts tree): pick a user and a time window, and Mimir stitches event logs,
+5. **Mimir** (its own page in the sidebar): pick a user and a time window, and Mimir stitches event logs,
    Prefetch, Amcache, ShimCache, registry (UserAssist, BAM, Run keys, services, USB), LNK files / jump lists,
    browser downloads / history and YARA hits into one timeline and a set of **stories**. Rule-based and
    explainable:
+   - **Knowledge base** (`core/mimir/knowledge.toml`): every artifact Mimir reads has an entry saying what it
+     shows, what it does not show, how to read its time and how it ties to a user. Each record becomes a *fact*
+     with a time interval: exact (event logs), about (Prefetch, ±10 s), at or before (Amcache, Run keys) or a
+     file time (ShimCache), drawn as a point, a bar, a fading tail or a ring on the timeline.
+   - **Coverage** says what this evidence can and cannot answer (e.g. no process-creation auditing, no browser
+     history), and why.
    - **Users**: SIDs are resolved to names; events are attributed *directly* (the event names the user), by
      *path* (`C:\Users\<name>\...`), or by *session*, the last only when exactly one interactive or RDP session
      was active at that time.
@@ -250,8 +256,11 @@ palette matches the Imager's).
      download-and-run, PowerShell, persistence, malware detections, anti-forensics (e.g. Security log cleared),
      account changes, USB use. Every step says *why* it links to the previous one (same SHA-1, same path, same
      file name, named in the earlier step, inside the session) and carries a confidence (the weakest link).
-   - **Evidence**: every step and timeline row opens its source record in the artifact table.
-   - Swimlane timeline per category (Logons, Execution, Files & web, Persistence, Devices, Alerts & accounts).
+   - **Evidence**: selecting a fact shows what it shows and does not show, its time reading and what else
+     corroborates it; *Open source record* jumps to the row in the artifact table.
+   - Timeline strip with a lane per category (Logons, Execution, Files & web, Persistence, Devices, Alerts &
+     accounts): drag to zoom, click a session band to focus on it. Facts are grouped (logons, execution, files,
+     USB, persistence, defences, ...) next to the stories.
 
 6. **Mount**: one click presents the evidence as a drive letter with the original folder structure, through
    [WinFsp](https://github.com/winfsp/winfsp) (its installer is bundled and runs on first use, one UAC prompt).
@@ -324,12 +333,12 @@ cd processor
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-Tested so far (Windows 11): 38 unit tests, including event-log views and sections, the processing status and
+Tested so far (Windows 11): 43 unit tests, including event-log views and sections, the processing status and
 the Process page's per-module statuses, E01 segment discovery, and **Mimir** on a fictional case written in EZ
 tools' CSV formats (an RDP logon from an external IP, a download, its execution seen in Prefetch, Amcache, BAM and
 UserAssist, a service, Run key and scheduled task, Defender detections, a cleared Security log, account changes
 and a USB copy): the expected five stories, with every step pointing at its source rows. Mimir has also built its
-index from a real Windows triage collection (EZ tools output, about 630,000 records: 5,838 events, 199
+index from a real Windows triage collection (EZ tools output, about 630,000 records: 5,838 facts, 199
 sessions in 2 s); its stories on real data have not been reviewed yet. Earlier: core tests (paths, user discovery,
 extraction + hashing, CSV import, path mapping);
 a synthetic triage folder with genuine LNK files parsed by LECmd 2026.11 (3 records, evidence paths); YARA-X scan

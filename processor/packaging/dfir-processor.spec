@@ -15,6 +15,9 @@ hidden += ["dissect.target.plugins._pluginlist"]
 
 datas = collect_data_files("dissect.target")
 datas += [(os.path.join(ROOT, "dfir_processor", "gui", "assets"), os.path.join("dfir_processor", "gui", "assets"))]
+# Mimir's knowledge base (what each artifact proves / does not prove, how to read its time)
+datas += [(os.path.join(ROOT, "dfir_processor", "core", "mimir", "knowledge.toml"),
+           os.path.join("dfir_processor", "core", "mimir"))]
 # WinFsp installer: the Mount button installs it on first use (checked against a pinned SHA-256).
 datas += [(os.path.join(ROOT, "third_party", "winfsp", "winfsp-2.2.26323.msi"), "winfsp")]
 hidden += ["fuse"]

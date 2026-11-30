@@ -13,6 +13,7 @@ from ..core.case import Case
 from ..core.evidence import open_evidence
 from . import theme
 from .page_artifacts import ArtifactsPage
+from .page_mimir import MimirPage
 from .page_mount import MountPage
 from .page_overview import OverviewPage
 from .page_process import ProcessPage
@@ -34,7 +35,8 @@ def show_error(parent, title: str, text: str, reason: str, trace: str = "") -> N
     box.exec()
 
 
-NAV = [("overview", "Overview"), ("process", "Process"), ("artifacts", "Artifacts"), ("yara", "YARA"),
+NAV = [("overview", "Overview"), ("process", "Process"), ("artifacts", "Artifacts"), ("mimir", "Mimir"),
+       ("yara", "YARA"),
        ("mount", "Mount"), ("vm", "Virtual Machine"), ("settings", "Settings")]
 
 
@@ -97,6 +99,7 @@ class MainWindow(QMainWindow):
             "overview": OverviewPage(self.state),
             "process": ProcessPage(self.state),
             "artifacts": ArtifactsPage(self.state),
+            "mimir": MimirPage(self.state),
             "yara": YaraPage(self.state),
             "mount": MountPage(self.state),
             "vm": VmPage(self.state),
@@ -116,6 +119,8 @@ class MainWindow(QMainWindow):
         self.pages["overview"].retryEvidence.connect(
             lambda: self.state.case and not self.state.busy and self._attach_evidence(self.state.case))
         self.pages["artifacts"].navigate.connect(self.go)
+        self.pages["mimir"].navigate.connect(self.go)
+        self.pages["mimir"].openSource.connect(self.open_source)
         self.close_btn.clicked.connect(self.close_case)
         self.state.caseChanged.connect(self._case_changed)
         self.state.themeChanged.connect(self._retheme_pages)
@@ -145,9 +150,19 @@ class MainWindow(QMainWindow):
             p["overview"].refresh()
             p["process"].refresh()
             p["artifacts"].retheme()
+            p["mimir"].retheme()
             p["yara"].reload()
         p["settings"].retheme()
         self.update()
+
+    def open_source(self, table: str, rowid: int):
+        """Mimir -> the record behind a fact: its artifact table row, or the YARA match."""
+        if table == "yara_hits":
+            self.go("yara")
+            return
+        self.go("artifacts")
+        if not self.pages["artifacts"].open_source(table, rowid):
+            QMessageBox.information(self, "Open source record", "That record is not in an artifact table.")
 
     # -- navigation ----------------------------------------------------------
     def go(self, key: str):

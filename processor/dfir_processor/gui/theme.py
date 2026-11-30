@@ -154,6 +154,22 @@ QMainWindow, QDialog {{ background: {CONTENT}; }}
 #emptyBody {{ color: {SECONDARY}; font-size: 10pt; }}
 #rowSeparator {{ background: {SEPARATOR}; max-height: 1px; min-height: 1px; border: none; }}
 
+/* Mimir: chips, panes, group list */
+QPushButton#chip {{ background: {CONTROL}; border: 1px solid {BUTTON_BORDER}; border-radius: 13px; padding: 4px 12px;
+    font-weight: 500; min-height: 16px; }}
+QPushButton#chip:hover {{ background: {BUTTON_HOVER}; }}
+QPushButton#chip:checked {{ background: {ROW_SELECTED}; border: 1px solid {ACCENT}; color: {TEXT}; }}
+QToolButton#chipMenu {{ background: transparent; border: none; color: {ACCENT}; padding: 4px 6px; font-weight: 500; }}
+QToolButton#chipMenu::menu-indicator {{ image: none; width: 0; }}
+QToolButton#more {{ background: transparent; border: none; border-radius: 7px; padding: 5px; }}
+QToolButton#more:hover {{ background: {BUTTON_HOVER}; }}
+QToolButton#more::menu-indicator {{ image: none; width: 0; }}
+#paneTitle {{ color: {SECONDARY}; font-size: 9pt; font-weight: 600; }}
+QListWidget#groups {{ background: {VIEW}; border: 1px solid {SEPARATOR}; border-radius: 10px; padding: 4px; outline: 0; }}
+QListWidget#groups::item {{ padding: 2px 8px; border-radius: 7px; color: {TEXT}; }}
+QListWidget#groups::item:selected {{ background: {ROW_SELECTED}; color: {TEXT}; }}
+QListWidget#groups::item:hover:!selected {{ background: {ALT_ROW}; }}
+
 /* Buttons */
 QPushButton {{
     background: {CONTROL}; color: {TEXT}; border: 1px solid {BUTTON_BORDER}; border-radius: 8px;

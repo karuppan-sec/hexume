@@ -30,6 +30,14 @@ GLYPHS = {
 }
 
 
+GLYPHS.update({                 # written as escapes so the code points are visible in the source
+    "mimir": "",          # history
+    "stories": "", "person": "", "bolt": "", "openfile": "", "delete": "",
+    "globe": "", "usb": "", "wifi": "", "power": "", "sliders": "",
+    "warning": "", "key": "", "more": "", "calendar": "",
+})
+
+
 def glyph_icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
     color = color or theme.TEXT
     fam = theme.icon_font_family()

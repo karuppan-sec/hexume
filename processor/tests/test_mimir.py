@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from dfir_processor.core import mimir
+from dfir_processor.core.mimir import kb
 from dfir_processor.core.mimir.util import parse_ts, path_key, user_from_path, user_writable
 
 from mimir_fixture import MOJO_SID, build_case
@@ -96,6 +97,57 @@ class Scenario(unittest.TestCase):
         self.assertIn("security event log cleared", rules["anti_forensics"]["title"].lower())
         self.assertIn("clients.xlsx", " ".join(s["label"] for s in rules["usb"]["steps"]))
         self.assertFalse(any(c["rule"] == "persistence" for c in self.chains))   # already told in the RDP story
+
+    # -- facts and the knowledge base ---------------------------------------------------
+    def test_every_fact_has_a_knowledge_base_entry(self):
+        keys = {k for (k,) in self.case.execute("SELECT DISTINCT kb FROM mimir_facts").fetchall()}
+        self.assertTrue(keys)
+        self.assertEqual(keys - set(kb.artifacts()), set())
+        for k in keys:                                  # group and lane follow from the entry
+            a = kb.artifact(k)
+            self.assertIn(a.group, kb.groups())
+            self.assertIn(a.lane, mimir.LANES)
+
+    def test_event_log_ids_are_all_described(self):
+        from dfir_processor.core.mimir.extract import EVTX_KEEP, channel_key
+        dropped = {("microsoft-windows-terminalservices-localsessionmanager/operational", 22),
+                   ("microsoft-windows-taskscheduler/operational", 140),
+                   ("microsoft-windows-taskscheduler/operational", 141)}   # read but not turned into facts
+        for ch, ids in EVTX_KEEP.items():
+            for eid in ids:
+                if (ch, eid) not in dropped:
+                    self.assertIn(f"evtx.{channel_key(ch)}.{eid}", kb.artifacts(), (ch, eid))
+
+    def test_time_intervals_and_labels(self):
+        by_kb = {}
+        for e in self.mojo:
+            by_kb.setdefault(e["kb"], e)
+        pf, am, logon = by_kb["prefetch.run"], by_kb["amcache.entry"], by_kb["evtx.security.4624"]
+        self.assertAlmostEqual(pf["t0"], pf["ts"] - 10)                     # about: a window
+        self.assertAlmostEqual(pf["t1"], pf["ts"] + 10)
+        self.assertIsNone(am["t0"])                                         # at or before: no start
+        self.assertEqual(am["t1"], am["ts"])
+        self.assertEqual(logon["t0"], logon["t1"])                          # exact
+        self.assertTrue(kb.time_label("prefetch.run", pf["ts"]).endswith("(±10 s)"))
+        self.assertTrue(kb.time_label("amcache.entry", am["ts"]).endswith("or earlier"))
+        self.assertTrue(kb.time_label("shimcache.entry", am["ts"]).endswith("(file time)"))
+        self.assertIn("Which user ran it", kb.caveat("prefetch.run"))
+
+    def test_groups(self):
+        groups = {e["group"] for e in self.mojo if not e["noise"]}
+        for g in ("logons", "execution", "files", "browser", "usb", "persistence", "defences", "alerts"):
+            self.assertIn(g, groups)
+        usb = next(e for e in self.mojo if e["action"] == "usb")
+        self.assertEqual(usb["group"], "usb")
+        self.assertEqual(usb["lane"], "Devices")
+
+    def test_coverage(self):
+        cov = {c["label"]: c for c in mimir.coverage(self.case)}
+        self.assertTrue(cov["Logons"]["ok"])
+        self.assertTrue(cov["Execution"]["ok"])
+        self.assertIn("Prefetch", cov["Execution"]["detail"])
+        self.assertFalse(cov["Process creation"]["ok"])                    # no 4688 / Sysmon in the case
+        self.assertIn("not audited", cov["Process creation"]["detail"])
 
     def test_every_step_points_to_source_rows(self):
         known = {e["id"] for e in self.mojo}

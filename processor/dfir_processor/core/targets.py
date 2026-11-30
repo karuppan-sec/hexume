@@ -1,6 +1,6 @@
 """What to pull out of the image for the forensic-artifact bucket.
 
-Modelled on the KapeFiles "!SANS_Triage" collection. Paths are relative to the
+Modelled on common KAPE triage target sets. Paths are relative to the
 system drive ("system") or to each user profile ("user"). "special" entries are
 NTFS metadata streams read straight from the MFT.
 """

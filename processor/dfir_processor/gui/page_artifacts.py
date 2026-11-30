@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHe
 from ..core.eventlogs import (KEY, SECTIONS, channel_title, display_order, ensure_groups, is_event_log_table,
                               section_of)
 from . import theme
-from .mimir_view import MimirView
 from .sql_model import SqliteTableModel
 from .widgets import PageHeader, glyph_icon, hbox, label
 from .workers import Task
@@ -257,15 +256,9 @@ class ArtifactsPage(QWidget):
         inner.setStretchFactor(1, 1)
         rl.addWidget(inner, 1)
 
-        self.mimir = MimirView(state)                       # per-user stories (top entry of the tree)
-        self.mimir.openSource.connect(self.open_source)
-        self.right_stack = QStackedWidget()
-        self.right_stack.addWidget(right)
-        self.right_stack.addWidget(self.mimir)
-
         split = QSplitter(Qt.Horizontal)
         split.addWidget(left)
-        split.addWidget(self.right_stack)
+        split.addWidget(right)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([290, 1100])
@@ -316,8 +309,6 @@ class ArtifactsPage(QWidget):
     def _key(entry: dict | None):
         if not entry:
             return None
-        if entry.get("mimir"):
-            return ("__mimir__", None)
         view = entry.get("view")
         return entry["table_name"], (view["value"] if view else None)
 
@@ -334,8 +325,6 @@ class ArtifactsPage(QWidget):
         self.title.setText("Select a table")
         self.count.setText("")
         self._show_empty()
-        self.mimir.reset()
-        self.right_stack.setCurrentIndex(0)
         if not case:
             return
         tables = case.artifact_tables()
@@ -355,16 +344,6 @@ class ArtifactsPage(QWidget):
         self.table.selectionModel().currentRowChanged.connect(self._row_selected)
         select = None
         self.tree.blockSignals(True)            # building: don't record expand/collapse as the user's choice
-        if tables:
-            mi = QTreeWidgetItem(["Mimir", ""])
-            mi.setData(0, Qt.UserRole, {"mimir": True})
-            _bold(mi)
-            mi.setForeground(0, QColor(theme.ACCENT))
-            mi.setIcon(0, glyph_icon("search", theme.ACCENT, 14))
-            mi.setToolTip(0, "Per-user stories stitched together from every artifact")
-            self.tree.addTopLevelItem(mi)
-            if keep == ("__mimir__", None):
-                select = mi
         for category, items in groupby(tables, key=lambda t: t["category"]):
             items = list(items)
             cat = self._group_item(None, category, sum(t["row_count"] or 0 for t in items))
@@ -404,16 +383,12 @@ class ArtifactsPage(QWidget):
             self.tree.setCurrentItem(select)
 
     def retheme(self):
-        """Light / dark switched: recolour the tree, the inspector and Mimir without reloading."""
+        """Light / dark switched: recolour the tree and the inspector without reloading."""
         stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
         while stack:
             it = stack.pop()
             it.setForeground(1, QColor(theme.TERTIARY))
-            e = it.data(0, Qt.UserRole) or {}
-            if e.get("mimir"):
-                it.setForeground(0, QColor(theme.ACCENT))
-                it.setIcon(0, glyph_icon("search", theme.ACCENT, 14))
-            elif it.childCount() and it.parent() is not None:
+            if it.childCount() and it.parent() is not None:
                 it.setForeground(0, QColor(theme.SECONDARY))
             stack.extend(it.child(i) for i in range(it.childCount()))
         for box in (self.search, self.tree_filter):          # the magnifier icon is a coloured pixmap
@@ -425,8 +400,6 @@ class ArtifactsPage(QWidget):
             self._row_selected(cur, None)
         else:
             self.detail.setHtml(f"<p style='color:{theme.TERTIARY}'>Select a row to inspect it.</p>")
-        if self.right_stack.currentWidget() is self.mimir:
-            self.mimir.refresh()
         self.tree.viewport().update()
         self.table.viewport().update()
 
@@ -575,11 +548,6 @@ class ArtifactsPage(QWidget):
         if not e or not self.model:
             return
         self.current = e
-        if e.get("mimir"):
-            self.right_stack.setCurrentWidget(self.mimir)
-            self.mimir.prepare()
-            return
-        self.right_stack.setCurrentIndex(0)
         v = e.get("view")
         self.search.blockSignals(True)
         self.search.clear()
@@ -594,8 +562,6 @@ class ArtifactsPage(QWidget):
         self.detail.setHtml(f"<p style='color:{theme.TERTIARY}'>Select a row to inspect it.</p>")
 
     def _total(self) -> int:
-        if self.current and self.current.get("mimir"):
-            return 0
         v = self.current.get("view") if self.current else None
         return (v["row_count"] if v else self.current["row_count"]) or 0 if self.current else 0
 
@@ -605,8 +571,9 @@ class ArtifactsPage(QWidget):
             n = self.model.total
             self.count.setText(f"{n:,} of {total:,} rows" if self.model.filter_text else f"{total:,} rows")
 
-    # -- Mimir: open the evidence behind a story step -----------------------------
-    def open_source(self, table: str, rowid: int):
+    # -- open the evidence behind a Mimir fact ------------------------------------
+    def open_source(self, table: str, rowid: int) -> bool:
+        """Select the artifact table and scroll to the row. False if it is not an artifact table."""
         target = None
         for group in self._groups():
             for j in range(group.childCount()):
@@ -614,13 +581,18 @@ class ArtifactsPage(QWidget):
                 if e.get("table_name") == table and not e.get("view"):
                     target = group.child(j)
         if target is None:
-            self.mimir.status.setText("That record is not in an artifact table (see the YARA page).")
-            return
+            return False
+        if self.tree_filter.text():
+            self.tree_filter.clear()                 # the row's table must be visible in the tree
         self.tree.setCurrentItem(target)
+        if self.model.filter_text:                   # same table already open with a search: show every row again
+            self.search.clear()
+            self._apply_search()
         row = self.state.case.execute(f'SELECT COUNT(*) FROM "{table}" WHERE rowid < ?', (rowid,)).fetchone()[0]
         idx = self.model.index(row, 0)
         self.table.setCurrentIndex(idx)
         self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
+        return True
 
     # -- search ----------------------------------------------------------------
     def _apply_search(self):

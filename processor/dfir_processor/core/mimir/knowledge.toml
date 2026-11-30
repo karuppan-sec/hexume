@@ -1,0 +1,491 @@
+# Mimir knowledge base: what each artifact tells the investigator.
+#
+# One entry per kind of fact the extractors emit (extract.py). Each says:
+#   name        short source name shown with the fact
+#   group       question it helps answer (see [groups])
+#   proves      what the record shows
+#   not_proves  what it does not show (shown as a caveat next to every fact)
+#   time        how to read its timestamp
+#   time_kind   exact | about | at_or_before | file_time
+#               exact        the moment it happened
+#               about        within `window` seconds of the recorded time ([before, after])
+#               at_or_before happened at, or some time before, the recorded time
+#               file_time    a file timestamp, not the time of the activity
+#   window      [seconds before, seconds after] the recorded time (about)
+#   who         how the user is known: named (the record names the account),
+#               profile (the artifact lives in the user's profile or hive),
+#               sid (keyed by the user's SID), none (system-wide)
+#   needs       optional: what must be enabled for the record to exist
+#
+# Wording is ours; keep it short, factual, and careful about what is NOT proven.
+
+[groups]
+logons = "Logons & accounts"
+execution = "Execution"
+files = "Files opened"
+deleted = "Deleted items"
+browser = "Browser"
+usb = "USB devices"
+network = "Network"
+persistence = "Persistence"
+defences = "Defences changed"
+alerts = "Alerts"
+credentials = "Credentials"
+
+# ------------------------------------------------------------------ logons & accounts
+[artifact."evtx.security.4624"]
+name = "Security 4624"
+group = "logons"
+proves = "An account logged on, with the logon type and, for remote logons, the source address."
+not_proves = "What the account did after logging on."
+time = "Time the logon was recorded."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4625"]
+name = "Security 4625"
+group = "logons"
+proves = "A logon attempt failed; the status code says why."
+not_proves = "That the attempt came from the person who owns the account."
+time = "Time the failure was recorded."
+time_kind = "exact"
+who = "named"
+needs = "Failed-logon auditing (often off by default)."
+
+[artifact."evtx.security.4634"]
+name = "Security 4634"
+group = "logons"
+proves = "A logon session ended."
+not_proves = "When the person stopped using the computer; sessions can end long after activity stops."
+time = "Time the session ended."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4647"]
+name = "Security 4647"
+group = "logons"
+proves = "The user chose to log off (interactive and remote desktop sessions)."
+not_proves = "Anything about other sessions of the same account."
+time = "Time of the logoff."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4648"]
+name = "Security 4648"
+group = "credentials"
+proves = "A process used another account's credentials explicitly (run as, mapped drive, remote tool)."
+not_proves = "That the logon with those credentials succeeded."
+time = "Time the credentials were used."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4688"]
+name = "Security 4688"
+group = "execution"
+proves = "A process was started, with its command line when that is audited."
+not_proves = "What the process did after it started."
+time = "Time the process was created."
+time_kind = "exact"
+who = "named"
+needs = "Process-creation auditing (off by default)."
+
+[artifact."evtx.security.4697"]
+name = "Security 4697"
+group = "persistence"
+proves = "A service was installed."
+not_proves = "That the service started or ran successfully."
+time = "Time the service was installed."
+time_kind = "exact"
+who = "named"
+needs = "Security-system-extension auditing."
+
+[artifact."evtx.security.4698"]
+name = "Security 4698"
+group = "persistence"
+proves = "A scheduled task was created, with its command."
+not_proves = "That the task ever ran."
+time = "Time the task was created."
+time_kind = "exact"
+who = "named"
+needs = "Object-access auditing for scheduled tasks."
+
+[artifact."evtx.security.4720"]
+name = "Security 4720"
+group = "logons"
+proves = "A user account was created."
+not_proves = "That the new account was ever used."
+time = "Time the account was created."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4722"]
+name = "Security 4722"
+group = "logons"
+proves = "A user account was enabled."
+not_proves = "That the account was then used."
+time = "Time the account was enabled."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4724"]
+name = "Security 4724"
+group = "logons"
+proves = "Someone tried to reset an account's password."
+not_proves = "That the reset succeeded (check the audit result)."
+time = "Time of the reset attempt."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4728"]
+name = "Security 4728"
+group = "logons"
+proves = "An account was added to a security-enabled global group (domain controllers)."
+not_proves = "That the new rights were used."
+time = "Time of the change."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4732"]
+name = "Security 4732"
+group = "logons"
+proves = "An account was added to a security-enabled local group, such as Administrators."
+not_proves = "That the new rights were used."
+time = "Time of the change."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4756"]
+name = "Security 4756"
+group = "logons"
+proves = "An account was added to a security-enabled universal group (domain controllers)."
+not_proves = "That the new rights were used."
+time = "Time of the change."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4740"]
+name = "Security 4740"
+group = "logons"
+proves = "An account was locked out after too many failed logons."
+not_proves = "Who made the failed attempts."
+time = "Time of the lockout."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.4778"]
+name = "Security 4778"
+group = "logons"
+proves = "A session was reconnected, with the client's name and address."
+not_proves = "Who sat at the client computer."
+time = "Time of the reconnection."
+time_kind = "exact"
+who = "named"
+needs = "Other-logon/logoff-event auditing (off by default)."
+
+[artifact."evtx.security.4779"]
+name = "Security 4779"
+group = "logons"
+proves = "A session was disconnected (it may still be running)."
+not_proves = "That the session ended; it can be reconnected later."
+time = "Time of the disconnection."
+time_kind = "exact"
+who = "named"
+needs = "Other-logon/logoff-event auditing (off by default)."
+
+[artifact."evtx.rdp.21"]
+name = "RDP session 21"
+group = "logons"
+proves = "A remote desktop session logged on, with the source address."
+not_proves = "What was done during the session."
+time = "Time of the logon."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.rdp.23"]
+name = "RDP session 23"
+group = "logons"
+proves = "A remote desktop session logged off."
+not_proves = "When activity in the session stopped."
+time = "Time of the logoff."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.rdp.24"]
+name = "RDP session 24"
+group = "logons"
+proves = "A remote desktop session was disconnected; it may still be running."
+not_proves = "That the session ended."
+time = "Time of the disconnection."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.rdp.25"]
+name = "RDP session 25"
+group = "logons"
+proves = "A remote desktop session was reconnected, with the source address."
+not_proves = "Who was at the connecting computer."
+time = "Time of the reconnection."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.rdp.1149"]
+name = "RDP connection 1149"
+group = "logons"
+proves = "A remote desktop client authenticated from this address."
+not_proves = "That a full desktop session followed; it is logged before the session logon."
+time = "Time of the authentication."
+time_kind = "exact"
+who = "named"
+
+# ------------------------------------------------------------------ execution
+[artifact."prefetch.run"]
+name = "Prefetch"
+group = "execution"
+proves = "The program ran from this path at this time."
+not_proves = "Which user ran it; Prefetch is shared by the whole system."
+time = "One of the last run times recorded in the Prefetch file; treat as accurate to about 10 seconds."
+time_kind = "about"
+window = [-10, 10]
+who = "none"
+needs = "Prefetch enabled (default on desktop Windows)."
+
+[artifact."amcache.entry"]
+name = "Amcache"
+group = "execution"
+proves = "The program was on the system, with its SHA-1 hash; usually it had run or been installed."
+not_proves = "When it ran, or that it ran at all."
+time = "Time the entry was written: the program was there at, or before, this time."
+time_kind = "at_or_before"
+who = "none"
+
+[artifact."shimcache.entry"]
+name = "ShimCache"
+group = "execution"
+proves = "Windows saw the file at this path."
+not_proves = "That it ran (on current Windows), or when Windows saw it."
+time = "The file's own last-modified time, not the time it was seen or run."
+time_kind = "file_time"
+who = "none"
+
+[artifact."registry.userassist"]
+name = "UserAssist"
+group = "execution"
+proves = "This user started the program from the desktop (Explorer), with a run count."
+not_proves = "Programs started from a command line or by other programs."
+time = "Last time the user started it this way."
+time_kind = "exact"
+who = "profile"
+
+[artifact."registry.bam"]
+name = "BAM"
+group = "execution"
+proves = "The program ran under this user's account."
+not_proves = "Every program that ran; it keeps about a week and not every executable."
+time = "Last time the program ran under this account."
+time_kind = "exact"
+who = "sid"
+
+[artifact."registry.runmru"]
+name = "RunMRU"
+group = "execution"
+proves = "This user typed the command into the Run box (Win+R)."
+not_proves = "When each command was typed; only the newest one has a time."
+time = "The list was last changed at this time; this command was typed at or before it."
+time_kind = "at_or_before"
+who = "profile"
+
+[artifact."evtx.powershell.4104"]
+name = "PowerShell 4104"
+group = "execution"
+proves = "PowerShell compiled this script block, so the code was run or about to run."
+not_proves = "That the code did what it was written to do."
+time = "Time the script block was logged."
+time_kind = "exact"
+who = "sid"
+needs = "Script-block logging (automatic only for code PowerShell finds suspicious)."
+
+[artifact."evtx.sysmon.1"]
+name = "Sysmon 1"
+group = "execution"
+proves = "A process was started, with command line, parent and hashes."
+not_proves = "What the process did after it started."
+time = "Time the process was created."
+time_kind = "exact"
+who = "named"
+needs = "Sysmon installed."
+
+# ------------------------------------------------------------------ files & browser
+[artifact."lnk.opened_last"]
+name = "LNK file"
+group = "files"
+proves = "This user opened the target file or folder."
+not_proves = "What was done with the file once it was open."
+time = "Last time a file of that name was opened (the shortcut was updated)."
+time_kind = "exact"
+who = "profile"
+
+[artifact."lnk.opened_first"]
+name = "LNK file"
+group = "files"
+proves = "This user opened the target file or folder."
+not_proves = "What was done with the file once it was open."
+time = "First time a file of that name was opened (the shortcut was created)."
+time_kind = "exact"
+who = "profile"
+
+[artifact."jumplist.opened_last"]
+name = "Jump list"
+group = "files"
+proves = "This user opened the item with this program."
+not_proves = "What was done with the item once it was open."
+time = "Last time the program opened an item."
+time_kind = "exact"
+who = "profile"
+
+[artifact."jumplist.opened_first"]
+name = "Jump list"
+group = "files"
+proves = "This user opened the item with this program."
+not_proves = "What was done with the item once it was open."
+time = "First time the program opened an item."
+time_kind = "exact"
+who = "profile"
+
+[artifact."evtx.sysmon.11"]
+name = "Sysmon 11"
+group = "files"
+proves = "A process created or overwrote this file."
+not_proves = "That the file was later opened or run."
+time = "Time the file was created."
+time_kind = "exact"
+who = "named"
+needs = "Sysmon installed."
+
+[artifact."browser.download"]
+name = "Browser download"
+group = "browser"
+proves = "The browser downloaded the file from this address and saved it at this path."
+not_proves = "That the file was opened or run, or that it is still there."
+time = "Time the download started."
+time_kind = "exact"
+who = "profile"
+
+[artifact."browser.visit"]
+name = "Browser history"
+group = "browser"
+proves = "This user's browser visited the page."
+not_proves = "Earlier visits (only the last one has a time), private-mode browsing, or that the user read the page."
+time = "Last time the page was visited."
+time_kind = "exact"
+who = "profile"
+
+# ------------------------------------------------------------------ devices
+[artifact."evtx.partition.1006"]
+name = "Partition 1006"
+group = "usb"
+proves = "A storage device was connected, with its model and serial number."
+not_proves = "Which user connected it, or that files were copied to or from it."
+time = "Time the device was connected."
+time_kind = "exact"
+who = "none"
+
+[artifact."evtx.kernelpnp.400"]
+name = "Plug and Play 400"
+group = "usb"
+proves = "Windows configured a USB storage device."
+not_proves = "Which user connected it, or that files were copied."
+time = "Time the device was configured."
+time_kind = "exact"
+who = "none"
+
+[artifact."evtx.kernelpnp.410"]
+name = "Plug and Play 410"
+group = "usb"
+proves = "Windows started a USB storage device."
+not_proves = "Which user connected it, or that files were copied."
+time = "Time the device was started."
+time_kind = "exact"
+who = "none"
+
+# ------------------------------------------------------------------ persistence
+[artifact."evtx.system.7045"]
+name = "System 7045"
+group = "persistence"
+proves = "A service was installed, with the program it runs."
+not_proves = "That the service started or ran successfully."
+time = "Time the service was installed."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.task.106"]
+name = "Task Scheduler 106"
+group = "persistence"
+proves = "A scheduled task was registered."
+not_proves = "That the task ever ran."
+time = "Time the task was registered."
+time_kind = "exact"
+who = "named"
+
+[artifact."registry.runkey"]
+name = "Run key"
+group = "persistence"
+proves = "A program is set to start automatically at logon or boot."
+not_proves = "When this entry was added, or that the program started."
+time = "The key was last changed at this time; this entry was added at or before it."
+time_kind = "at_or_before"
+who = "profile"
+
+# ------------------------------------------------------------------ defences & alerts
+[artifact."evtx.security.1102"]
+name = "Security 1102"
+group = "defences"
+proves = "The Security event log was cleared, and by which account."
+not_proves = "What the deleted events contained."
+time = "Time the log was cleared."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.system.104"]
+name = "System 104"
+group = "defences"
+proves = "An event log was cleared."
+not_proves = "What the deleted events contained."
+time = "Time the log was cleared."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.defender.5001"]
+name = "Defender 5001"
+group = "defences"
+proves = "Defender real-time protection was turned off."
+not_proves = "Who turned it off, or whether it was turned back on."
+time = "Time protection was turned off."
+time_kind = "exact"
+who = "sid"
+
+[artifact."evtx.defender.1116"]
+name = "Defender 1116"
+group = "alerts"
+proves = "Defender detected malware or unwanted software at this path."
+not_proves = "That it ran, or that it was removed."
+time = "Time of the detection."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.defender.1117"]
+name = "Defender 1117"
+group = "alerts"
+proves = "Defender acted against the detected item (for example quarantined it)."
+not_proves = "That the action succeeded everywhere, or that nothing ran before it."
+time = "Time of the action."
+time_kind = "exact"
+who = "named"
+
+[artifact."yara.match"]
+name = "YARA match"
+group = "alerts"
+proves = "The file matches one of your YARA rules."
+not_proves = "That the file is malicious, ran, or when it arrived."
+time = "The file's last-modified time, not when it arrived or ran."
+time_kind = "file_time"
+who = "profile"
