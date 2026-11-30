@@ -4,17 +4,20 @@ Two tools that make acquisition and processing of evidence easier:
 
 | Tool | Status | What it does |
 |---|---|---|
-| **Imager** (`imager/`) | v0.2 | Three modes: **full disk** imaging to E01 / raw, **targeted logical** collection of chosen files and folders, and **Windows forensic artifacts** only. Case details, primary-copy HDD serial, hashing, verification, live sector map and reports. |
-| **Processor** (`processor/`) | v0.2 | Opens images, Imager collections or triage folders, extracts Windows artifacts and parses them with Eric Zimmerman's tools, YARA-scans user files, review UI, one-click **read-only / no-execute mount**, and **boots disk images as an isolated Hyper-V VM** through Arsenal Image Mounter. |
+| **Imager** (`imager/`) | 0.2.2 | Three modes: **full disk** imaging to E01 / raw, **targeted logical** collection of chosen files and folders, and **Windows forensic artifacts** only. Case details, primary-copy HDD serial, hashing, verification, live sector map and reports. |
+| **Processor** (`processor/`) | 0.2.3 | Opens images, Imager collections or triage folders, extracts Windows artifacts and parses them with Eric Zimmerman's tools, YARA-scans user files, review UI, **Mimir** per-user stories stitched from the artifacts, one-click **read-only / no-execute mount**, and **boots disk images as an isolated Hyper-V VM** through Arsenal Image Mounter. |
 
-Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor.
+Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor. Both have a light and a dark
+appearance, switched with the moon / sun switch at the bottom of the sidebar (remembered between starts).
+
+Releases (Windows x64, pre-release): [GitHub Releases](https://github.com/karuppan-sec/DFIR-Suite/releases).
 
 ---
 
 ## Imager
 
-Light, minimal interface by default (dark appearance can be switched on in the sidebar). The start screen offers
-three modes:
+Light, minimal interface by default; the switch at the bottom of the sidebar changes to the dark appearance and
+back, live. The start screen offers three modes:
 
 | Mode | Output | For |
 |---|---|---|
@@ -125,7 +128,8 @@ Configure with `-DDFIR_BUILD_TESTS=ON` to build:
 
 - `engine_test <source> <outdir> <e01|e01v7|ex01|raw|rawsplit> [segmentMiB]`: headless acquisition plus
   verification of a file source. Exits 0 only if the image verifies.
-- `gui_snapshot <outdir>`: renders every wizard page to PNG without showing a window.
+- `gui_snapshot <outdir>`: renders every wizard page to PNG without showing a window, then flips the light /
+  dark switch and renders again in dark and back in light.
 - `gui_snapshot <outdir> live <source>`: runs a real acquisition through the GUI (off-screen) and captures
   the live sector map mid-acquisition and the Complete page.
 
@@ -182,9 +186,17 @@ Not yet tested: a physically failing disk (only simulated faults so far), cancel
 
 ## Processor
 
-Python 3.12 + PySide6, minimal light (Apple-style) interface.
+Python 3.12 + PySide6, minimal Apple-style interface in light or dark (switch at the bottom of the sidebar; the dark
+palette matches the Imager's).
 
 ### What it does
+
+0. **Overview**: says where the case stands before any numbers. A new case opens on *"Evidence loaded · not
+   processed yet"* with one line on what was found (e.g. *Windows on drive C: with 7 user profiles*) and **Start
+   processing**; the summary tiles appear only once something has been processed. The same banner shows
+   processing progress (modules done), a one-line result afterwards (failed modules named in red, **View log**),
+   *"found no artifacts"*, a run that did not finish, or evidence that is missing / will not open (**Retry**). It
+   warns when **no Windows installation** was found, so most modules would find nothing.
 
 1. **New Case**: choose an E01/raw/VMDK/VHDX image (opened through
    [dissect](https://github.com/fox-it/dissect), AGPL-3.0), a DFIR Imager collection (`.zip`, read in place with the
@@ -204,24 +216,56 @@ Python 3.12 + PySide6, minimal light (Apple-style) interface.
    | User activity | ShellBags (SBECmd), LNK (LECmd), jump lists (JLECmd), Timeline (WxTCmd), Recycle Bin (RBCmd) |
    | Event logs | EvtxECmd with its maps |
    | Browsers | SQLECmd (hunt mode) |
+
+   The **Process** page shows one short status per module, coloured by what the investigator has to do:
+   green **N records**; grey *Not in this evidence* (hover: where it looked, e.g. `C:\Windows\Prefetch\*.pf`) or
+   *Ran · no records*; amber *&lt;tool&gt; missing · Set up*; red *Failed: exit code N · Log* (opens that module's
+   log). Statuses are restored from the case's job log when a case is reopened. The top card says how many modules
+   will run, which are off because a tool is missing, warns when the evidence has no Windows, and summarises the
+   last run.
 3. **User-files bucket**: YARA-X scan with a folder of the investigator's own rules. Files are read from the evidence
    into memory (size limit configurable); nothing is extracted or executed. Rule files that fail to compile are
    skipped and listed.
-4. **Review**: tables grouped by category, instant search, lazy paging (large $MFT / event-log tables stay
-   responsive), row inspector, CSV export. YARA matches with rule, path, SHA-256 and match offsets.
+4. **Review (Artifacts)**: tables grouped by category in a foldable tree (chevrons, click a heading, right-click
+   *Expand / Collapse all*; open / closed is remembered) with a filter box. **Event logs** are listed one entry per
+   log, grouped into **Key logs** (Security, System, Application, PowerShell, Sysmon, RDP Local Session Manager /
+   Remote Connection Manager, Windows Defender, WinRM, Task Scheduler, Windows Firewall), *Remote access &
+   network*, *Execution & code*, *Devices & storage*, *Accounts & policy* and *Other logs*; logs not in the list are
+   placed by name. Each log is a view of the EvtxECmd table filtered on `Channel`, so search, sort and CSV export
+   work within it. Instant search highlights matching cells (matched text in find-yellow) and the term in every
+   field of the row inspector; lazy paging keeps large $MFT / event-log tables responsive. YARA matches with rule,
+   path, SHA-256 and match offsets.
+5. **Mimir** (top entry of the Artifacts tree): pick a user and a time window, and Mimir stitches event logs,
+   Prefetch, Amcache, ShimCache, registry (UserAssist, BAM, Run keys, services, USB), LNK files / jump lists,
+   browser downloads / history and YARA hits into one timeline and a set of **stories**. Rule-based and
+   explainable:
+   - **Users**: SIDs are resolved to names; events are attributed *directly* (the event names the user), by
+     *path* (`C:\Users\<name>\...`), or by *session*, the last only when exactly one interactive or RDP session
+     was active at that time.
+   - **Sessions** from 4624 / 4634 / 4647 and the RDP Local Session Manager / Remote Connection Manager logs, with
+     source IP; disconnects and reconnects are merged.
+   - **Noise** (system services, routine binaries) is hidden unless it is part of a story; *All activity* shows
+     everything.
+   - **Stories**: remote access followed by a payload (logon → download → execution → persistence),
+     download-and-run, PowerShell, persistence, malware detections, anti-forensics (e.g. Security log cleared),
+     account changes, USB use. Every step says *why* it links to the previous one (same SHA-1, same path, same
+     file name, named in the earlier step, inside the session) and carries a confidence (the weakest link).
+   - **Evidence**: every step and timeline row opens its source record in the artifact table.
+   - Swimlane timeline per category (Logons, Execution, Files & web, Persistence, Devices, Alerts & accounts).
 
-5. **Mount**: one click presents the evidence as a drive letter with the original folder structure, through
+6. **Mount**: one click presents the evidence as a drive letter with the original folder structure, through
    [WinFsp](https://github.com/winfsp/winfsp) (its installer is bundled and runs on first use, one UAC prompt).
    The volume is read-only (writes, renames, deletes and timestamp changes are refused) and files have no
    execute permission (programs cannot be started and DLLs cannot be loaded from it).
-6. **Virtual Machine**: boots a disk image in Hyper-V. [Arsenal Image Mounter](https://arsenalrecon.com) (free CLI,
+7. **Virtual Machine**: boots a disk image in Hyper-V. [Arsenal Image Mounter](https://arsenalrecon.com) (free CLI,
    downloaded by the user) mounts the image read-only with a **write overlay**: everything the running system writes
    goes to a differencing file in `<case>/vm/`, which is kept for analysis. The VM gets the image as a pass-through
    disk, **no network adapter**, no checkpoints, generation 2 + Secure Boot for GPT disks, generation 1 otherwise.
    Launch and shut down each run one elevated script (one UAC prompt); the first launch installs the AIM driver.
    Signing in needs a password of an account on the imaged system (the free AIM does not bypass logon).
 
-Case folder layout: `case.json`, `case.db` (SQLite), `extracted/`, `ez_output/<module>/`, `logs/`, `vm/`.
+Case folder layout: `case.json`, `case.db` (SQLite: artifact tables, event-log views, job log, YARA hits, the
+Mimir index), `extracted/`, `ez_output/<module>/`, `logs/`, `vm/`.
 
 **Evidence without Windows** (USB sticks, data disks, installer media): dissect finds no operating system and mounts
 the file systems without drive letters; the Processor then shows them as `D:`, `E:`, … in on-disk order (noted under
@@ -280,9 +324,17 @@ cd processor
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-Tested so far (Windows 11): core tests (paths, user discovery, extraction + hashing, CSV import, path mapping);
+Tested so far (Windows 11): 38 unit tests, including event-log views and sections, the processing status and
+the Process page's per-module statuses, E01 segment discovery, and **Mimir** on a fictional case written in EZ
+tools' CSV formats (an RDP logon from an external IP, a download, its execution seen in Prefetch, Amcache, BAM and
+UserAssist, a service, Run key and scheduled task, Defender detections, a cleared Security log, account changes
+and a USB copy): the expected five stories, with every step pointing at its source rows. Mimir has also built its
+index from a real Windows triage collection (EZ tools output, about 630,000 records: 5,838 events, 199
+sessions in 2 s); its stories on real data have not been reviewed yet. Earlier: core tests (paths, user discovery,
+extraction + hashing, CSV import, path mapping);
 a synthetic triage folder with genuine LNK files parsed by LECmd 2026.11 (3 records, evidence paths); YARA-X scan
-finding both planted test markers and skipping a broken rule file; all pages rendered off-screen; dissect failing
+finding both planted test markers and skipping a broken rule file; all pages rendered off-screen in light and
+dark, including switching live with a case open; dissect failing
 cleanly on an image without a filesystem; an Imager artifact collection (`.zip`) processed end to end (LECmd rows,
 case details pre-filled from the `.case.json`).
 
