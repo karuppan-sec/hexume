@@ -33,7 +33,10 @@ TITLES = {
 def _table_name(module: str, csv_path: Path) -> str:
     stem = re.sub(r"^\d{14}_", "", csv_path.stem)          # EZ timestamp prefix
     name = f"{module}__{stem}".lower()
-    return re.sub(r"[^a-z0-9_]+", "_", name).strip("_")
+    name = re.sub(r"[^a-z0-9_]+", "_", name).strip("_")
+    if name.startswith("sqlite_"):            # SQLite reserves every name starting with "sqlite_" (browser module)
+        name = "sqlecmd" + name[len("sqlite"):]
+    return name
 
 
 def _title(module: str, csv_path: Path) -> str:
