@@ -36,7 +36,7 @@ credentials = "Credentials"
 [artifact."evtx.security.4624"]
 name = "Security 4624"
 group = "logons"
-proves = "An account logged on, with the logon type and, for remote logons, the source address."
+proves = "An account logged on, with the logon type and, for remote logons, the source address. Type 10 is remote desktop; type 7 (unlock) from a remote address is a remote desktop reconnect; type 3 is a network logon (file share, NLA before RDP, ...)."
 not_proves = "What the account did after logging on."
 time = "Time the logon was recorded."
 time_kind = "exact"
@@ -175,7 +175,7 @@ who = "named"
 [artifact."evtx.security.4778"]
 name = "Security 4778"
 group = "logons"
-proves = "A session was reconnected, with the client's name and address."
+proves = "A session was reconnected to a window station, with the client's name and address. Remote desktop when the session name is RDP-Tcp#N or the address is remote; Console with LOCAL is fast user switching or an unlock."
 not_proves = "Who sat at the client computer."
 time = "Time of the reconnection."
 time_kind = "exact"
@@ -185,57 +185,93 @@ needs = "Other-logon/logoff-event auditing (off by default)."
 [artifact."evtx.security.4779"]
 name = "Security 4779"
 group = "logons"
-proves = "A session was disconnected (it may still be running)."
+proves = "A session was disconnected from a window station (it may still be running). Remote desktop only for an RDP-Tcp session or a remote address."
 not_proves = "That the session ended; it can be reconnected later."
 time = "Time of the disconnection."
 time_kind = "exact"
 who = "named"
 needs = "Other-logon/logoff-event auditing (off by default)."
 
-[artifact."evtx.rdp.21"]
-name = "RDP session 21"
+[artifact."evtx.lsm.21"]
+name = "Session manager 21"
 group = "logons"
-proves = "A remote desktop session logged on, with the source address."
-not_proves = "What was done during the session."
+proves = "A Windows session logged on. It is remote desktop only when the source address is an IP; LOCAL means a sign-in at the machine itself (also logged at boot)."
+not_proves = "That the logon was remote when the address is LOCAL; what was done during the session."
 time = "Time of the logon."
 time_kind = "exact"
 who = "named"
 
-[artifact."evtx.rdp.23"]
-name = "RDP session 23"
+[artifact."evtx.lsm.23"]
+name = "Session manager 23"
 group = "logons"
-proves = "A remote desktop session logged off."
+proves = "A Windows session logged off (also logged at shutdown). The event has no address; RDP or console follows from the logon of the same session ID."
 not_proves = "When activity in the session stopped."
 time = "Time of the logoff."
 time_kind = "exact"
 who = "named"
 
-[artifact."evtx.rdp.24"]
-name = "RDP session 24"
+[artifact."evtx.lsm.24"]
+name = "Session manager 24"
 group = "logons"
-proves = "A remote desktop session was disconnected; it may still be running."
+proves = "A Windows session was disconnected; it may still be running. Remote desktop only when the address is an IP; LOCAL is a console session (e.g. switching user)."
 not_proves = "That the session ended."
 time = "Time of the disconnection."
 time_kind = "exact"
 who = "named"
 
-[artifact."evtx.rdp.25"]
-name = "RDP session 25"
+[artifact."evtx.lsm.25"]
+name = "Session manager 25"
 group = "logons"
-proves = "A remote desktop session was reconnected, with the source address."
+proves = "A Windows session was reconnected. Remote desktop only when the address is an IP; LOCAL is a console session."
 not_proves = "Who was at the connecting computer."
 time = "Time of the reconnection."
 time_kind = "exact"
 who = "named"
 
-[artifact."evtx.rdp.1149"]
+[artifact."evtx.rcm.1149"]
 name = "RDP connection 1149"
 group = "logons"
-proves = "A remote desktop client authenticated from this address."
-not_proves = "That a full desktop session followed; it is logged before the session logon."
-time = "Time of the authentication."
+proves = "A remote desktop client connected from this address and reached the login screen (network-level authentication)."
+not_proves = "That anyone logged on: the event is not a logon, and is written before the session starts. Look for a type 10 logon or a session-manager 21 from the same address."
+time = "Time of the connection."
 time_kind = "exact"
 who = "named"
+
+[artifact."evtx.rdpclient.1024"]
+name = "RDP client 1024"
+group = "network"
+proves = "A user on this machine started a remote desktop connection to the named server (outgoing). A server name that is a GUID is a Hyper-V virtual machine's console, opened with VMConnect, not another computer."
+not_proves = "That the connection succeeded or that a logon followed on the other side; look for 1025 here and for the server's own logon events."
+time = "Time the connection was started."
+time_kind = "exact"
+who = "sid"
+
+[artifact."evtx.rdpclient.1025"]
+name = "RDP client 1025"
+group = "network"
+proves = "The outgoing remote desktop connection reached the server."
+not_proves = "That the user logged on at the other end."
+time = "Time the connection was made."
+time_kind = "exact"
+who = "sid"
+
+[artifact."evtx.rdpclient.1026"]
+name = "RDP client 1026"
+group = "network"
+proves = "An outgoing remote desktop connection ended, with the reason."
+not_proves = "Which server it was; it follows the 1024 / 1025 just before it."
+time = "Time of the disconnection."
+time_kind = "exact"
+who = "sid"
+
+[artifact."evtx.rdpclient.1102"]
+name = "RDP client 1102"
+group = "network"
+proves = "The outgoing remote desktop connection opened its data channel to this server address (often the IP behind the name in 1024)."
+not_proves = "That a logon followed on the other side."
+time = "Time the data channel was opened."
+time_kind = "exact"
+who = "sid"
 
 # ------------------------------------------------------------------ execution
 [artifact."prefetch.run"]

@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterator
 
-from .util import (EXECUTABLE, after, drive_of, find_col, first_path, is_system_account, name_key, parse_ts,
+from .util import (EXECUTABLE, SYSTEM_SIDS, after, drive_of, find_col, first_path, is_system_account, name_key, parse_ts,
                    path_key, payload_fields, split_account, user_from_path, user_writable)
 
 from . import kb as knowledge
@@ -78,7 +78,7 @@ def _set_user(e: Event, account: str = "", sid: str = "", path_hint: str = "") -
     e.sid = (sid or "").strip()
     if name and not is_system_account(name, e.sid):
         e.user, e.attribution = name.lower(), "direct"
-    elif e.sid and not is_system_account("", e.sid) and e.sid.upper().startswith("S-1-5-21-"):
+    elif e.sid and not SYSTEM_SIDS.match(e.sid) and e.sid.upper().startswith("S-1-5-21-"):
         e.attribution = "direct"                 # name resolved from the SID later
     else:
         u = user_from_path(path_hint or e.path)
@@ -101,6 +101,7 @@ EVTX_KEEP = {
     "microsoft-windows-powershell/operational": {4104},
     "microsoft-windows-terminalservices-localsessionmanager/operational": {21, 22, 23, 24, 25},
     "microsoft-windows-terminalservices-remoteconnectionmanager/operational": {1149},
+    "microsoft-windows-terminalservices-rdpclient/operational": {1024, 1025, 1026, 1102},
     "microsoft-windows-taskscheduler/operational": {106, 140, 141},
     "microsoft-windows-windows defender/operational": {1116, 1117, 5001},
     "microsoft-windows-partition/diagnostic": {1006},
@@ -111,8 +112,17 @@ PS_SUSPICIOUS = re.compile(
     r"iex\b|invoke-expression|downloadstring|downloadfile|net\.webclient|invoke-webrequest|\biwr\b|start-bitstransfer|"
     r"frombase64string|-enc(odedcommand)?\b|bypass|-w(indowstyle)?\s+hidden|mimikatz|add-mppreference|"
     r"set-mppreference|invoke-shellcode|reflection\.assembly|virtualalloc|new-object\s+-com", re.I)
+GUID = re.compile(r"\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?", re.I)
 URL = re.compile(r"https?://[^\s'\"<>)]+", re.I)
 LOCAL_IPS = {"", "-", "::1", "127.0.0.1", "0.0.0.0", "localhost"}
+# Session-manager / window-station address fields that mean "this machine", not a remote client
+LOCAL_ADDRESSES = LOCAL_IPS | {"local", "unknown", "n/a"}
+
+
+def remote_address(addr: str) -> str:
+    """The client address if it is a remote one, else "" (LOCAL, ::1, Unknown, ... are this machine)."""
+    addr = (addr or "").strip()
+    return "" if addr.lower() in LOCAL_ADDRESSES else addr
 
 
 def _refs_from_text(text: str) -> list[str]:
@@ -162,7 +172,7 @@ def evtx_events(case, t: dict) -> Iterator[Event]:
             yield e
 
 
-CHANNEL_KEYS = (("powershell", "powershell"), ("localsessionmanager", "rdp"), ("remoteconnectionmanager", "rdp"),
+CHANNEL_KEYS = (("powershell", "powershell"), ("localsessionmanager", "lsm"), ("remoteconnectionmanager", "rcm"), ("rdpclient", "rdpclient"),
                 ("taskscheduler", "task"), ("windows defender", "defender"), ("partition", "partition"),
                 ("kernel-pnp", "kernelpnp"), ("sysmon", "sysmon"))
 
@@ -199,10 +209,13 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             if eid == 4624:
                 if str(ltype) in ("0", "5"):
                     return None                                   # service / system logons: noise
-                remote = str(ltype) == "10" or (str(ltype) == "3" and ip not in LOCAL_IPS)
-                score = 70 if str(ltype) == "10" else 55 if remote else 35 if str(ltype) in ("2", "11") else 15
-                e = ev("logon", f"Logon ({kind})" + (f" from {ip}" if ip not in LOCAL_IPS else ""), score,
-                       ip="" if ip in LOCAL_IPS else ip, logon_id=lid,
+                ip = remote_address(ip)
+                if str(ltype) == "7" and ip:
+                    kind = "RDP reconnect"                    # an unlock from a remote address
+                remote = str(ltype) == "10" or (str(ltype) in ("3", "7") and bool(ip))
+                score = 70 if str(ltype) == "10" or kind == "RDP reconnect" else 55 if remote                     else 35 if str(ltype) in ("2", "11") else 15
+                e = ev("logon", f"Logon ({kind})" + (f" from {ip}" if ip else ""), score,
+                       ip=ip, logon_id=lid,
                        details={"logon_type": str(ltype), "workstation": ws})
             elif eid == 4625:
                 e = ev("logon_failed", f"Failed logon ({kind})" + (f" from {ip}" if ip not in LOCAL_IPS else ""),
@@ -255,9 +268,19 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
                              or get("UserName"), pv("SubjectUserSid"))
         if eid in (4778, 4779):
-            ip = pv("ClientAddress")
-            e = ev("rdp_reconnect" if eid == 4778 else "rdp_disconnect", ("Session reconnected" if eid == 4778 else "Session disconnected") + (f" ({ip})" if ip else ""),
-                   40, ip=ip, logon_id=pv("LogonID"))
+            # RDP only when the window station is an RDP one or the client is remote; "Console" with
+            # LOCAL / ::1 / Unknown is fast user switching or a local lock / unlock
+            ip = remote_address(pv("ClientAddress"))
+            station = pv("SessionName")
+            rdp = bool(ip) or station.lower().startswith("rdp-tcp")
+            verb = "reconnected" if eid == 4778 else "disconnected"
+            if rdp:
+                summary = f"RDP session {verb}" + (f" ({ip})" if ip else "")
+            else:
+                summary = f"Console session {verb}" + (f" ({station})" if station and station.lower() != "console" else "")
+            e = ev(("rdp_" if rdp else "console_") + ("reconnect" if eid == 4778 else "disconnect"), summary,
+                   40 if rdp else 10, ip=ip, logon_id=pv("LogonID"),
+                   details={"session_name": station, "client": pv("ClientName")})
             return _set_user(e, pv("AccountName") and f"{pv('AccountDomain')}\\{pv('AccountName')}")
         if eid == 1102:
             e = ev("log_cleared", "Security event log cleared", 95)
@@ -268,9 +291,12 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
             name = pv("ServiceName") or after("Name:", get("PayloadData1"))
             image = pv("ImagePath") or get("ExecutableInfo")
             score = 70 + (20 if user_writable(first_path(image)) or "psexe" in (name or "").lower() else 0)
+            # AccountName is the account the service runs as (often LocalSystem), not who installed it:
+            # the installer is the record's UserId
             e = ev("service_install", f"Service installed: {name}", score, path=first_path(image) or image,
-                   details={"service": name, "image": image, "refs": _refs_from_text(image)})
-            return _set_user(e, pv("AccountName") or after("Account:", get("PayloadData3")), get("UserId"))
+                   details={"service": name, "image": image, "refs": _refs_from_text(image),
+                            "service_account": pv("AccountName") or after("Account:", get("PayloadData3"))})
+            return _set_user(e, "", get("UserId"))
         if eid == 104:
             e = ev("log_cleared", f"Event log cleared: {pv('Channel') or 'System'}", 95)
             return _set_user(e, pv("SubjectUserName") and f"{pv('SubjectDomainName')}\\{pv('SubjectUserName')}"
@@ -284,20 +310,49 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
                details={"script": (script or "")[:4000], "suspicious": bool(sus), "refs": _refs_from_text(script)})
         return _set_user(e, "", get("UserId"))
     if "localsessionmanager" in ch:
-        user = pv("User") or get("UserName")
-        ip = pv("Address") or get("RemoteHost")
-        what = {21: "RDP logon", 22: "RDP shell started", 23: "RDP logoff", 24: "RDP disconnected",
-                25: "RDP reconnected"}[eid]
+        # These events are logged for every Windows session. Only a remote Source Network Address makes it RDP;
+        # "LOCAL" is a console sign-in at the machine (also logged at boot). 23 carries no address: it is
+        # matched to its session's logon by session ID when sessions are built (see engine).
         if eid == 22:
             return None
-        e = ev({21: "rdp_logon", 23: "rdp_logoff", 24: "rdp_disconnect", 25: "rdp_reconnect"}[eid], what + (f" from {ip}" if ip and ip.upper() != "LOCAL" else ""), 65 if eid in (21, 25) else 30,
-               ip="" if (ip or "").upper() == "LOCAL" else ip, details={"session": pv("SessionID")})
+        user = pv("User") or get("UserName")
+        sess = pv("SessionID") or after("Session ID:", get("PayloadData1"))
+        ip = remote_address(pv("Address") or get("RemoteHost"))
+        verb = {21: "logon", 23: "logoff", 24: "disconnected", 25: "reconnected"}[eid]
+        action = {21: "logon", 23: "logoff", 24: "disconnect", 25: "reconnect"}[eid]
+        if eid == 23:
+            e = ev("session_logoff", f"Session logoff (session {sess})" if sess else "Session logoff", 20)
+        elif ip:
+            e = ev(f"rdp_{action}", f"RDP {verb} from {ip}", 65 if eid in (21, 25) else 30, ip=ip)
+        else:
+            e = ev(f"console_{action}", f"Console {verb}" + (f" (session {sess})" if sess else ""), 10)
+        e.details["session"] = sess
         return _set_user(e, user)
     if "remoteconnectionmanager" in ch:
-        ip = pv("Param3") or get("RemoteHost")
+        # 1149: a client reached the RDP login screen (network-level authentication). It is not a logon:
+        # it is logged before the session logs on, and on some Windows versions only after credentials pass.
+        ip = remote_address(pv("Param3") or get("RemoteHost"))
         user = (pv("Param2") and f"{pv('Param2')}\\{pv('Param1')}") or get("UserName")
-        e = ev("rdp_auth", f"RDP authentication succeeded from {ip}", 60, ip=ip)
+        e = ev("rdp_connect", "RDP connection" + (f" from {ip}" if ip else "") + " (login screen reached)", 55, ip=ip)
         return _set_user(e, user)
+    if "rdpclient" in ch:
+        # Outgoing: the remote desktop client on this machine, run by the user in UserId. A server name that is
+        # a GUID is a Hyper-V virtual machine's console (VMConnect uses the same client), not another computer.
+        target = pv("Value") or after("Dest:", get("PayloadData1"))
+        vm = bool(GUID.fullmatch(target or ""))
+        to = f"Hyper-V VM {target[:8]}" if vm else (target or "unknown server")
+        if eid == 1024:
+            e = ev("rdp_out", (f"Opened the console of {to}" if vm else f"Outgoing RDP to {to}"), 25 if vm else 60,
+                   ip="" if vm else target, details={"server": target, "hyperv_vm": vm})
+        elif eid == 1025:
+            e = ev("rdp_out_connected", "Outgoing RDP connected", 15)      # the server: from the 1024 (engine)
+        elif eid == 1102:
+            e = ev("rdp_out", f"Outgoing RDP data connection to {target}", 40, ip=target, details={"server": target})
+        else:                                                         # 1026
+            reason = after("Disconnect Reason:", get("PayloadData1")) or pv("Value")
+            e = ev("rdp_out_disconnect", "Outgoing RDP disconnected" + (f" ({reason})" if reason else ""), 10,
+                   details={"reason": reason})
+        return _set_user(e, "", get("UserId"))
     if "taskscheduler" in ch:
         task = pv("TaskName") or after("Task:", get("PayloadData1"))
         if eid == 106:

@@ -508,7 +508,9 @@ class MimirPage(QWidget):
         parts = []
         if ok:
             parts.append(f"<span style='color:{theme.SECONDARY}'>Can answer:</span> " + " &nbsp;".join(
-                f"{dot(theme.SUCCESS, '●')} {_esc(r['label'])}" for r in ok))
+                f"{dot(theme.SUCCESS, '●')} {_esc(r['label'])}"
+                + (f" <span style='color:{theme.SECONDARY}'>({_esc(r['short'])})</span>" if r.get("short") else "")
+                for r in ok))
         if no:
             parts.append(f"<span style='color:{theme.SECONDARY}'>Can't:</span> " + " &nbsp;".join(
                 f"{dot(theme.TERTIARY, '○')} <span style='color:{theme.TERTIARY}'>{_esc(r['label'])} "

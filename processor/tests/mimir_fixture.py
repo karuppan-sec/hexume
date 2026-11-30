@@ -65,9 +65,36 @@ def _evtx_rows() -> list[dict]:
     for h in range(7, 12):
         for m in (0, 15, 30, 45):
             logon(f"{h:02d}:{m:02d}:00", "SYSTEM", "S-1-5-18", 5, "0x3e7")
+    # mojo's account is linked to a Microsoft account: the same SID, named by e-mail
+    add("07:05:00", 4634, *sec, _ed(TargetUserName="mojo@example.com", TargetDomainName="MicrosoftAccount",
+                                   TargetUserSid=MOJO_SID, LogonType=11, TargetLogonId="0x9f00"))
     # alice: normal work (this row uses only the PayloadData columns, no Payload JSON)
     logon("08:00:00", "alice", ALICE_SID, 2, "0x1a2b", payload=False)
+    # the session manager logs every sign-in; LOCAL means at the machine, not RDP (as written by EvtxECmd)
+    lsm = ("Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
+           "Microsoft-Windows-TerminalServices-LocalSessionManager")
+    add("08:00:02", 21, *lsm, _ud(User=r"WORKGROUP\alice", SessionID=1, Address="LOCAL"),
+        UserName=r"WORKGROUP\alice", RemoteHost="LOCAL", PayloadData1="Session ID: 1")
+    add("08:00:02", 22, *lsm, _ud(User=r"WORKGROUP\alice", SessionID=1, Address="LOCAL"),
+        UserName=r"WORKGROUP\alice", RemoteHost="LOCAL")
+    # fast user switching back to alice's console session
+    add("09:00:00", 4778, *sec, _ed(AccountName="alice", AccountDomain="WORKGROUP", LogonID="0x1a2b",
+                                   SessionName="Console", ClientName="Unknown", ClientAddress="LOCAL"))
+    add("09:29:58", 23, *lsm, _ud(User=r"WORKGROUP\alice", SessionID=1), UserName=r"WORKGROUP\alice",
+        PayloadData1="Session ID: 1")
+    add("09:29:59", 24, *lsm, _ud(User=r"WORKGROUP\alice", SessionID=1, Address="LOCAL"),
+        UserName=r"WORKGROUP\alice", RemoteHost="LOCAL", PayloadData1="Session ID: 1")
+    # alice opens a Hyper-V VM's console: VMConnect uses the RDP client with the VM's GUID as the server name
+    rdpc = ("Microsoft-Windows-TerminalServices-RDPClient/Operational", "Microsoft-Windows-TerminalServices-ClientActiveXCore")
+    add("08:30:00", 1024, *rdpc, _ed(Name="Server Name", Value="3F6BA750-44F2-430D-8DC2-C03F4A6A9D42", CustomLevel="Info"),
+        user_id=ALICE_SID, PayloadData1="Dest: 3F6BA750-44F2-430D-8DC2-C03F4A6A9D42")
+    add("08:30:01", 1025, *rdpc, "", user_id=ALICE_SID)
     logoff("09:30:00", "alice", ALICE_SID, 2, "0x1a2b")
+    # an RDP client reached the login screen but nobody logged on
+    add("09:49:00", 1149, "Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational",
+        "Microsoft-Windows-TerminalServices-RemoteConnectionManager",
+        _ud(Param1="administrator", Param2="WS-0117", Param3="185.220.101.7"), UserName=r"WS-0117\administrator",
+        RemoteHost="185.220.101.7")
     # brute force against administrator
     for i in range(40):
         add(f"09:50:{i:02d}", 4625, *sec, _ed(TargetUserName="administrator", TargetDomainName="WS-0117",
@@ -86,7 +113,7 @@ def _evtx_rows() -> list[dict]:
     add("10:04:30", 7045, "System", "Service Control Manager",
         _ed(ServiceName="UpdaterSvc", ImagePath="C:\\Users\\mojo\\AppData\\Roaming\\updater.exe -svc",
             ServiceType="user mode service", StartType="auto start", AccountName="LocalSystem"),
-        user_id="S-1-5-18", PayloadData1="Name: UpdaterSvc", PayloadData3="Account: LocalSystem",
+        user_id=MOJO_SID, PayloadData1="Name: UpdaterSvc", PayloadData3="Account: LocalSystem",
         ExecutableInfo="C:\\Users\\mojo\\AppData\\Roaming\\updater.exe -svc")
     add("10:06:00", 4698, *sec, _ed(SubjectUserName="mojo", SubjectDomainName="WORKGROUP", SubjectUserSid=MOJO_SID,
                                    TaskName="\\Updater",
@@ -114,11 +141,22 @@ def _evtx_rows() -> list[dict]:
     add("10:20:00", 1006, "Microsoft-Windows-Partition/Diagnostic", "Microsoft-Windows-Partition",
         _ed(Model="SanDisk Cruzer Blade", SerialNumber="4C530001", Manufacturer="SanDisk"),
         user_id="S-1-5-18", PayloadData1="Model: SanDisk Cruzer Blade")
+    # from inside the RDP session, mojo connects on to a file server (outgoing RDP)
+    rdpc = ("Microsoft-Windows-TerminalServices-RDPClient/Operational", "Microsoft-Windows-TerminalServices-ClientActiveXCore")
+    add("10:30:00", 1024, *rdpc, _ed(Name="Server Name", Value="FILESRV01", CustomLevel="Info"),
+        user_id=MOJO_SID, PayloadData1="Dest: FILESRV01")
+    add("10:30:01", 1025, *rdpc, "", user_id=MOJO_SID)
+    add("10:30:01", 1102, *rdpc, _ed(Name="Server Name", Value="10.20.30.50", CustomLevel="Info"), user_id=MOJO_SID)
+    add("10:33:00", 1026, *rdpc, _ed(Name="Disconnect Reason", Value="1", CustomLevel="Info"), user_id=MOJO_SID,
+        PayloadData1="Disconnect Reason: User-initiated client disconnect")
     add("10:35:00", 1102, "Security", "Microsoft-Windows-Eventlog",
         _ud(SubjectUserName="mojo", SubjectDomainName="WORKGROUP", SubjectUserSid=MOJO_SID))
     add("10:40:00", 24, "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
         "Microsoft-Windows-TerminalServices-LocalSessionManager",
         _ud(User="WORKGROUP\\mojo", SessionID=2, Address="10.20.30.44"), UserName="WORKGROUP\\mojo")
+    add("10:41:00", 23, "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
+        "Microsoft-Windows-TerminalServices-LocalSessionManager",
+        _ud(User=r"WORKGROUP\mojo", SessionID=2), UserName=r"WORKGROUP\mojo", PayloadData1="Session ID: 2")
     logoff("10:41:00", "mojo", MOJO_SID, 10, "0x3c4d")
     for i, r in enumerate(rows):
         r.setdefault("RecordNumber", i + 1)

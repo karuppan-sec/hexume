@@ -58,6 +58,60 @@ class Scenario(unittest.TestCase):
         self.assertTrue(rdp[0]["end_known"])
         self.assertAlmostEqual(rdp[0]["end"] - rdp[0]["start"], 41 * 60 - 5, delta=1)   # 10:00:05 -> 10:41:00
 
+    def test_console_sign_ins_are_not_rdp(self):
+        alice = mimir.events(self.case, "alice")
+        self.assertFalse(any("RDP" in e["summary"] for e in alice), [e["summary"] for e in alice])
+        by_action = {e["action"]: e for e in alice}
+        self.assertEqual(by_action["console_logon"]["summary"], "Console logon (session 1)")
+        self.assertEqual(by_action["console_logon"]["kb"], "evtx.lsm.21")
+        self.assertEqual(by_action["console_logoff"]["summary"], "Console logoff (session 1)")   # 23: no address
+        self.assertIn("console_reconnect", by_action)                                          # 4778 Console / LOCAL
+        kinds = [s["kind"] for s in mimir.sessions(self.case, "alice")]
+        self.assertNotIn("RDP", kinds)
+        self.assertEqual(kinds, ["Interactive"])            # the 4624 and the session-manager logon are one session
+        rdp_sessions = [s for u in mimir.users(self.case) for s in mimir.sessions(self.case, u["user"])
+                        if s["kind"] == "RDP"]
+        self.assertEqual(len(rdp_sessions), 1)              # mojo's; the 1149 alone does not make a session
+        mojo_logoff = next(e for e in self.mojo if e["kb"] == "evtx.lsm.23")
+        self.assertEqual(mojo_logoff["action"], "rdp_logoff")
+        connect = [e for u in mimir.users(self.case) for e in mimir.events(self.case, u["user"])
+                   if e["action"] == "rdp_connect" and e["ip"] == "185.220.101.7"]
+        self.assertTrue(connect and "login screen" in connect[0]["summary"])
+
+    def test_outgoing_rdp(self):
+        out = [e for e in self.mojo if e["kb"].startswith("evtx.rdpclient.")]
+        first = next(e for e in out if e["kb"] == "evtx.rdpclient.1024")
+        self.assertEqual(first["summary"], "Outgoing RDP to FILESRV01")
+        self.assertEqual(first["group"], "network")
+        self.assertEqual(first["attribution"], "direct")                       # from the user's SID
+        self.assertTrue(any(e["ip"] == "10.20.30.50" for e in out))           # 1102: the address behind the name
+        self.assertIn("Outgoing RDP to FILESRV01 disconnected (User-initiated", next(e["summary"] for e in out if e["kb"] == "evtx.rdpclient.1026"))
+        self.assertIn("Connected to the console of Hyper-V VM 3F6BA750", [e["summary"] for e in mimir.events(self.case, "alice")])
+        alice = mimir.events(self.case, "alice")
+        vm = next(e for e in alice if e["kb"] == "evtx.rdpclient.1024")
+        self.assertEqual(vm["summary"], "Opened the console of Hyper-V VM 3F6BA750")
+        self.assertEqual(vm["ip"], "")
+        self.assertNotIn("RDP", [s["kind"] for s in mimir.sessions(self.case, "alice")])   # outgoing: no session here
+        cov = {c["label"]: c for c in mimir.coverage(self.case)}["Remote desktop"]
+        self.assertIn("1 outgoing RDP connection to other computers", cov["detail"])
+        self.assertIn("1 Hyper-V VM console opened", cov["detail"])
+
+    def test_one_name_per_sid(self):
+        users = {u["user"] for u in mimir.users(self.case)}
+        self.assertNotIn("mojo@example.com", users)            # Microsoft-account name of mojo's SID
+        self.assertNotIn("localsystem", users)
+        ms = next(e for e in self.mojo if e["account"].startswith("MicrosoftAccount"))
+        self.assertEqual(ms["user"], "mojo")
+        svc = next(e for e in self.mojo if e["kb"] == "evtx.system.7045")
+        self.assertEqual(svc["attribution"], "direct")         # the installer's SID, not the run-as account
+        self.assertEqual(svc["account"], "")
+
+    def test_remote_address(self):
+        from dfir_processor.core.mimir.extract import remote_address
+        for local in ("LOCAL", "local", "::1", "127.0.0.1", "Unknown", "-", "", None):
+            self.assertEqual(remote_address(local), "", local)
+        self.assertEqual(remote_address(" 10.20.30.44 "), "10.20.30.44")
+
     def test_noise_filtered_and_inferred(self):
         shown = [e for e in self.mojo if not e["noise"]]
         self.assertFalse(any("svchost" in e["summary"].lower() for e in shown))
@@ -148,6 +202,9 @@ class Scenario(unittest.TestCase):
         self.assertIn("Prefetch", cov["Execution"]["detail"])
         self.assertFalse(cov["Process creation"]["ok"])                    # no 4688 / Sysmon in the case
         self.assertIn("not audited", cov["Process creation"]["detail"])
+        self.assertTrue(cov["Remote desktop"]["ok"])
+        self.assertEqual(cov["Remote desktop"]["short"], "1 session")
+        self.assertIn("1 console sign-in", cov["Remote desktop"]["detail"])
 
     def test_every_step_points_to_source_rows(self):
         known = {e["id"] for e in self.mojo}

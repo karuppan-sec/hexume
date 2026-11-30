@@ -94,7 +94,8 @@ def first_path(text: str | None) -> str:
 # ------------------------------------------------------------------ accounts
 SYSTEM_SIDS = re.compile(r"^S-1-5-(18|19|20|90-\d+-\d+|96-\d+-\d+)$|^S-1-0-0$", re.I)
 SYSTEM_NAMES = {"system", "local service", "network service", "anonymous logon", "anonymous", "-", "",
-                "defaultaccount", "wdagutilityaccount", "guest", "local system", "nt authority\\system"}
+                "defaultaccount", "wdagutilityaccount", "guest", "local system", "localsystem", "localservice",
+                "networkservice", "nt authority\\system"}
 
 
 def split_account(value: str | None) -> tuple[str, str]:

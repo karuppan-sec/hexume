@@ -28,7 +28,7 @@ from .kb import ALERTS, LANES
 from .util import is_system_account
 
 log = logging.getLogger("dfir.mimir")
-VERSION = "2"                                                          # 2: facts with knowledge-base keys
+VERSION = "3"                                                          # 3: RDP only from remote addresses
 INFER_KINDS = {"Interactive", "RDP", "Unlock", "Cached interactive"}   # sessions used to infer who did something
 MIN_SCORE = 30                                                         # default noise threshold
 
@@ -122,10 +122,21 @@ def build(case: Case, progress=None) -> dict:
 
 def _resolve_sids(events: list[Event]) -> dict[str, str]:
     """SID -> account name from records that carry both (e.g. 4624 TargetUserSid + TargetUserName)."""
-    names: dict[str, str] = {}
+    seen: dict[str, list[tuple[str, str]]] = {}         # SID -> [(name, domain)] in the order seen
     for e in events:          # only where the record itself names both (not users attributed from a path)
         if e.sid and e.user and e.attribution == "direct" and e.sid.upper().startswith("S-1-5-21-"):
-            names.setdefault(e.sid.upper(), e.user)
+            dom = e.account.split("\\", 1)[0].lower() if "\\" in e.account else ""
+            if e.user not in [n for n, _ in seen.setdefault(e.sid.upper(), [])]:
+                seen[e.sid.upper()].append((e.user, dom))
+    # One SID is one account. A Microsoft-account sign-in names the same SID by e-mail: prefer the name of the
+    # profile folder, then a local / domain name.
+    profiles = {e.user for e in events if e.attribution == "path"}
+    names: dict[str, str] = {}
+    for sid, cands in seen.items():
+        names[sid] = next((n for n, _ in cands if n in profiles), None) or             next((n for n, d in cands if d != "microsoftaccount"), cands[0][0])
+    for e in events:
+        if e.sid and e.attribution == "direct" and e.user and names.get(e.sid.upper(), e.user) != e.user:
+            e.user = names[e.sid.upper()]
     for e in events:                                   # accounts created / changed: 4720 TargetSid -> TargetUserName
         tsid, target = e.details.get("target_sid"), e.details.get("target")
         if e.action == "account_change" and tsid and target and "\\" not in target:
@@ -141,15 +152,75 @@ def _resolve_sids(events: list[Event]) -> dict[str, str]:
     return names
 
 
+CONSOLE_KINDS = ("Interactive", "Cached interactive", "Unlock")
+SESSION_OPEN = {"rdp_logon": "RDP", "rdp_reconnect": "RDP", "console_logon": "Interactive"}
+SESSION_CLOSE = ("rdp_logoff", "rdp_disconnect", "console_logoff", "console_disconnect", "session_logoff")
+
+
+def _security_kind(e: Event) -> str:
+    """Session kind of a 4624. Type 10 is RDP; type 7 (unlock) from a remote address is an RDP reconnect."""
+    lt = e.details.get("logon_type", "")
+    if lt == "10" or (lt == "7" and e.ip):
+        return "RDP"
+    return {"2": "Interactive", "3": "Network", "7": "Unlock", "11": "Cached interactive"}.get(lt, "Other")
+
+
+def _name_session_logoffs(events: list[Event]) -> None:
+    """Session-manager 23 (logoff) has no address: it is RDP or console as the logon of the same session ID was."""
+    kind_of: dict[str, str] = {}
+    for e in events:
+        sess = e.details.get("session") or ""
+        if e.action in ("rdp_logon", "rdp_reconnect", "console_logon", "console_reconnect") and sess:
+            kind_of[sess] = e.action.split("_")[0]
+        elif e.action == "session_logoff" and kind_of.get(sess):
+            k = kind_of[sess]
+            e.action = f"{k}_logoff"
+            e.summary = ("RDP logoff" if k == "rdp" else "Console logoff") + f" (session {sess})"
+            e.score = 30 if k == "rdp" else 10
+
+
+def _name_outgoing_rdp(events: list[Event]) -> None:
+    """RDP client 1025 / 1026 do not name the server: it is the one in the same user's 1024 just before."""
+    last: dict[str, Event] = {}
+    for e in events:
+        who = e.sid or e.user
+        if e.action == "rdp_out" and e.details.get("hyperv_vm") is not None:      # a 1024
+            last[who] = e
+        elif e.action in ("rdp_out_connected", "rdp_out_disconnect") and who in last:
+            start = last[who]
+            server, vm = start.details.get("server", ""), start.details.get("hyperv_vm")
+            to = f"Hyper-V VM {server[:8]}" if vm else server
+            e.details.update(server=server, hyperv_vm=vm)
+            reason = e.details.get("reason")
+            if e.action == "rdp_out_connected":
+                e.summary = f"Connected to the console of {to}" if vm else f"Outgoing RDP connected to {to}"
+            else:
+                e.summary = (f"Closed the console of {to}" if vm else f"Outgoing RDP to {to} disconnected")                     + (f" ({reason})" if reason else "")
+                del last[who]
+
+
 def _build_sessions(events: list[Event]) -> list[Session]:
+    """Logon sessions per user. A session is RDP only on remote evidence: a type 10 logon, a type 7 logon from a
+    remote address, or a session-manager logon / reconnect from a remote address. Session-manager events with
+    the address LOCAL are console sign-ins at the machine."""
+    _name_session_logoffs(events)
+    _name_outgoing_rdp(events)
     sessions: list[Session] = []
     by_logon: dict[tuple[str, str], Session] = {}
+    by_lsm: dict[tuple[str, str], Session] = {}            # (user, session-manager session id) -> session
+
+    def family(kind):
+        return "rdp" if kind == "RDP" else "console" if kind in CONSOLE_KINDS else ""
+
+    def is_open(s, ts):
+        return s.start <= ts and (s.end is None or s.end > ts)
+
     for i, e in enumerate(events):
         if not e.user:
             continue
+        sess = e.details.get("session") or ""
         if e.action == "logon":
-            kind = {"2": "Interactive", "3": "Network", "7": "Unlock", "10": "RDP", "11": "Cached interactive"}.get(
-                e.details.get("logon_type", ""), "Other")
+            kind = _security_kind(e)
             if kind == "Network" and not e.ip:
                 continue                                        # local network logons: noise
             s = Session(e.user, kind, e.ts, ip=e.ip, logon_id=e.logon_id,
@@ -162,23 +233,38 @@ def _build_sessions(events: list[Event]) -> list[Session]:
             if s and s.end is None and e.ts >= s.start:
                 s.end = e.ts
                 s.events.append(i)
-        elif e.action in ("rdp_logon", "rdp_reconnect", "rdp_auth"):
-            # attach to the Security RDP logon of the same user close in time, else open an RDP session
-            near = [s for s in sessions if s.user == e.user and s.kind == "RDP" and abs(s.start - e.ts) <= 120]
+        elif e.action in SESSION_OPEN or e.action == "rdp_connect":
+            # attach to the Security logon of the same user and family close in time, else open a session
+            fam = e.action.split("_")[0]
+            near = [s for s in sessions if s.user == e.user and family(s.kind) == fam and abs(s.start - e.ts) <= 120]
             if near:
-                near[-1].events.append(i)
-                near[-1].ip = near[-1].ip or e.ip
-            elif e.action != "rdp_auth":
-                sessions.append(Session(e.user, "RDP", e.ts, ip=e.ip, events=[i]))
-        elif e.action in ("rdp_logoff", "rdp_disconnect"):
-            open_rdp = [s for s in sessions if s.user == e.user and s.kind == "RDP" and s.start <= e.ts
-                        and (s.end is None or s.end > e.ts)]
-            if open_rdp:
-                open_rdp[-1].events.append(i)
-                if e.action == "rdp_logoff":
-                    open_rdp[-1].end = e.ts
+                s = near[-1]
+                s.events.append(i)
+                s.ip = s.ip or e.ip
+            elif e.action in SESSION_OPEN:
+                s = Session(e.user, SESSION_OPEN[e.action], e.ts, ip=e.ip, events=[i])
+                sessions.append(s)
+            else:
+                continue
+            if sess:
+                by_lsm[(e.user, sess)] = s
+        elif e.action == "console_reconnect":
+            s = by_lsm.get((e.user, sess))
+            if s and is_open(s, e.ts):
+                s.events.append(i)
+        elif e.action in SESSION_CLOSE:
+            s = by_lsm.get((e.user, sess)) if sess else None
+            if not (s and is_open(s, e.ts)):
+                fam = e.action.split("_")[0]
+                cand = [o for o in sessions if o.user == e.user and is_open(o, e.ts)
+                        and (family(o.kind) == fam if fam in ("rdp", "console") else family(o.kind))]
+                s = cand[-1] if cand else None
+            if s:
+                s.events.append(i)
+                if e.action.endswith("logoff"):
+                    s.end = e.ts
                 else:
-                    open_rdp[-1].disconnect = e.ts          # the logoff (4634), if recorded, ends the session
+                    s.disconnect = e.ts                 # the logoff, if recorded, ends the session
     # sessions without a logoff end at the user's next logon of the same kind, or after 12 h
     sessions.sort(key=lambda s: s.start)
     for s in sessions:
@@ -331,6 +417,34 @@ def _why_missing(summary: dict, modules: tuple[str, ...], what: str) -> str:
     return f"{what}: not in this evidence"
 
 
+def _rdp_coverage(case: Case, have: set, summary: dict, logs: int) -> dict:
+    """Incoming remote desktop: how many logons came from a remote address, and how many were console sign-ins."""
+    if "evtx" not in have or not logs:
+        return {"label": "Remote desktop", "ok": False,
+                "detail": "no logon logs" if "evtx" in have else _why_missing(summary, ("evtx",), "Event logs")}
+    rdp, ips = case.execute("SELECT COUNT(*), COUNT(DISTINCT NULLIF(ip, '')) FROM mimir_sessions "
+                            "WHERE kind = 'RDP'").fetchone()
+    console = case.execute("SELECT COUNT(*) FROM mimir_facts WHERE action = 'console_logon'").fetchone()[0]
+    connects = case.execute("SELECT COUNT(*) FROM mimir_facts WHERE action = 'rdp_connect'").fetchone()[0]
+    if rdp:
+        detail = f"{rdp} RDP session{'s' if rdp != 1 else ''} from {ips} address{'es' if ips != 1 else ''}"
+    elif connects:
+        detail = f"no RDP logons; {connects} connection{'s' if connects != 1 else ''} reached the login screen"
+    else:
+        detail = "no incoming RDP logons in the logs"
+    if console:
+        detail += f"; {console} console sign-in{'s' if console != 1 else ''} at the machine"
+    out_rows = case.execute("SELECT details FROM mimir_facts WHERE action = 'rdp_out' AND kb LIKE '%.1024'").fetchall()
+    vms = sum(1 for (d,) in out_rows if json.loads(d or "{}").get("hyperv_vm"))
+    if len(out_rows) - vms:
+        n = len(out_rows) - vms
+        detail += f"; {n} outgoing RDP connection{'s' if n != 1 else ''} to other computers"
+    if vms:
+        detail += f"; {vms} Hyper-V VM console{'s' if vms != 1 else ''} opened (not remote computers)"
+    return {"label": "Remote desktop", "ok": True, "detail": detail,
+            "short": f"{rdp} session{'s' if rdp != 1 else ''}" if rdp else "none"}
+
+
 def coverage(case: Case) -> list[dict]:
     """What Mimir can answer with this evidence: [{"label", "ok", "detail"}], in display order."""
     kb_counts = dict(case.execute("SELECT kb, COUNT(*) FROM mimir_facts GROUP BY kb").fetchall())
@@ -346,9 +460,10 @@ def coverage(case: Case) -> list[dict]:
         return ", ".join(sorted(found))
 
     out = []
-    out.append({"label": "Logons", "ok": "evtx" in have and bool(any_kb("evtx.security.46", "evtx.rdp.")),
-                "detail": "Security and remote desktop logs" if "evtx" in have
+    out.append({"label": "Logons", "ok": "evtx" in have and bool(any_kb("evtx.security.46", "evtx.lsm.")),
+                "detail": "Security and session-manager logs" if "evtx" in have
                 else _why_missing(summary, ("evtx",), "Event logs")})
+    out.append(_rdp_coverage(case, have, summary, any_kb("evtx.lsm.", "evtx.rcm.", "evtx.security.46")))
     exec_src = names("prefetch.", "amcache.", "registry.bam", "registry.userassist", "evtx.security.4688",
                      "evtx.sysmon.1")
     out.append({"label": "Execution", "ok": bool(exec_src),
