@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, Signal
 
+from .. import SETTINGS
 from ..core.case import Case
 from ..core.evidence import EvidenceSource
 from ..core.eztools import ToolSet
@@ -17,10 +18,11 @@ class AppState(QObject):
     busyChanged = Signal(bool)   # a background task started / finished
     processingChanged = Signal()  # a processing run started, moved on or finished
     themeChanged = Signal()      # light / dark switched: pages re-render the colours they paint
+    verificationChanged = Signal()   # the evidence was verified (or a check was stopped)
 
     def __init__(self):
         super().__init__()
-        self.settings = QSettings("DFIR-Suite", "DFIR Processor")
+        self.settings = QSettings(*SETTINGS)
         self.case: Case | None = None
         self.source: EvidenceSource | None = None
         self.evidence_error = ""     # why the case's evidence is not open, when it is not
@@ -55,6 +57,24 @@ class AppState(QObject):
         from ..core import applog
         self.settings.setValue("log/debug", bool(on))
         applog.set_debug(bool(on))
+
+    @property
+    def verify_sha256(self) -> bool:
+        """Compute SHA-256 as well as MD5 and SHA-1 when verifying (same single read, a little more CPU)."""
+        return self.settings.value("verify/sha256", True) in (True, "true", "1", 1)
+
+    @verify_sha256.setter
+    def verify_sha256(self, on: bool) -> None:
+        self.settings.setValue("verify/sha256", bool(on))
+
+    @property
+    def verify_required(self) -> bool:
+        """The guided intake offers no "Skip for now" on the Verify step."""
+        return self.settings.value("verify/required", False) in (True, "true", "1", 1)
+
+    @verify_required.setter
+    def verify_required(self, on: bool) -> None:
+        self.settings.setValue("verify/required", bool(on))
 
     @property
     def aim_folder(self) -> str:

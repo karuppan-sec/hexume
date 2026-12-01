@@ -24,7 +24,7 @@ class EwfSegments(unittest.TestCase):
     def test_ignores_imager_files_next_to_the_image(self):
         for i in range(1, 4):
             segment(self.d / f"Evidence.E0{i}", i)
-        # what the DFIR Imager writes next to an image; '.log' matches dissect's [E-Z]?? glob on Windows
+        # what the Hexume Imager writes next to an image; '.log' matches dissect's [E-Z]?? glob on Windows
         (self.d / "Evidence.log").write_text("2026-11-29T16:52:10Z  acquisition started\n")
         (self.d / "Evidence.case.json").write_text("{}")
         (self.d / "Evidence.mapfile").write_text("# ddrescue")

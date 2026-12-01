@@ -3,7 +3,7 @@
 //    timestamps (NTFS extra field 0x000a: modified / accessed / created)
 //  - written front to back, never seeked or rewritten, so the hash of all
 //    bytes written is the hash of the container file
-//  - readable by 7-Zip, Windows, Python zipfile, the DFIR Processor
+//  - readable by 7-Zip, Windows, Python zipfile, Hexume
 #pragma once
 
 #include "MultiHasher.h"

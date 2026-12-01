@@ -30,7 +30,7 @@ namespace dfir {
 
 namespace {
 
-const QString kManifestEntry = QStringLiteral("DFIR-Collection-Manifest.csv");
+const QString kManifestEntry = QStringLiteral("Hexume-Collection-Manifest.csv");
 
 bool skipLink(const QFileInfo &fi)
 {
@@ -440,7 +440,7 @@ bool CollectionEngine::collect(AcquisitionResult &res)
     now.modified = now.created = now.accessed = dateTimeToFiletime(QDateTime::currentDateTimeUtc());
     if (!zip.beginEntry(kManifestEntry, now, 0x20, &err) || !zip.write(manifest.constData(), manifest.size(), &err)
         || !zip.endEntry(&err)
-        || !zip.close(QStringLiteral("DFIR Imager %1 collection - case %2 evidence %3")
+        || !zip.close(QStringLiteral("Hexume Imager %1 collection - case %2 evidence %3")
                           .arg(QStringLiteral(DFIR_VERSION_STRING), s.caseInfo.caseNumber, s.caseInfo.evidenceNumber),
                       &err)) {
         res.errorMessage = err;

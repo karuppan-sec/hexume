@@ -1,4 +1,4 @@
-"""Case workspace: a folder holding everything the Processor produces.
+"""Case workspace: a folder holding everything Hexume produces.
 
     <case>/
       case.json          case + evidence metadata (from the Imager's .case.json if present)
@@ -87,7 +87,7 @@ class CaseInfo:
 
     @staticmethod
     def from_imager_record(record_path: Path, image_path: Path) -> "CaseInfo":
-        """Pre-fill from the DFIR Imager's <name>.case.json next to the image."""
+        """Pre-fill from the Hexume Imager's <name>.case.json next to the image."""
         data = json.loads(record_path.read_text(encoding="utf-8"))
         c = data.get("case", {})
         a = data.get("acquisition", {})
@@ -108,7 +108,7 @@ class CaseInfo:
 
 
 def find_imager_record(image_path: Path) -> Path | None:
-    """<name>.E01 -> <name>.case.json (written by the DFIR Imager)."""
+    """<name>.E01 -> <name>.case.json (written by the Hexume Imager)."""
     stem = image_path.name
     stem = re.sub(r"\.(E01|Ex01|e01|dd|raw|img|001|zip)$", "", stem)
     candidate = image_path.with_name(stem + ".case.json")

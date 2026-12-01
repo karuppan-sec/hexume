@@ -2,7 +2,7 @@
 # Windows build (run in the MSYS2 UCRT64 shell, or via build-windows.ps1).
 #   1. installs the toolchain + Qt 6 from the MSYS2 repositories
 #   2. builds libewf if it is not installed yet
-#   3. builds dfir-imager.exe and collects every DLL it needs into dist/windows
+#   3. builds hexume-imager.exe and collects every DLL it needs into dist/windows
 set -euo pipefail
 
 [ "${MSYSTEM:-}" = "UCRT64" ] || { echo "Run this inside the MSYS2 UCRT64 shell." >&2; exit 1; }
@@ -32,14 +32,14 @@ mkdir -p "${DIST}"
 # Empty the folder rather than deleting it: an Explorer window or shell
 # sitting in dist/windows would otherwise make the build fail.
 find "${DIST:?}" -mindepth 1 -delete
-cp "${ROOT}/build/windows/dfir-imager.exe" "${DIST}/"
+cp "${ROOT}/build/windows/hexume-imager.exe" "${DIST}/"
 cp "${ROOT}/resources/THIRD-PARTY-NOTICES.txt" "${DIST}/"
 
 # Qt plugins + libraries
 DEPLOY="$(command -v windeployqt6 || command -v windeployqt-qt6 || command -v windeployqt || true)"
 if [ -n "${DEPLOY}" ]; then
   "${DEPLOY}" --release --no-translations --no-system-d3d-compiler --no-opengl-sw \
-              --skip-plugin-types tls,networkinformation "${DIST}/dfir-imager.exe"
+              --skip-plugin-types tls,networkinformation "${DIST}/hexume-imager.exe"
 fi
 
 # Remaining MinGW / libewf runtime DLLs. Reads PE import tables with objdump
@@ -62,4 +62,4 @@ while [ "${changed}" = 1 ]; do
   done
 done
 
-echo ">> Done: ${DIST}/dfir-imager.exe"
+echo ">> Done: ${DIST}/hexume-imager.exe"

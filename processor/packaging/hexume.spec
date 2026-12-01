@@ -1,4 +1,4 @@
-# PyInstaller spec for the DFIR Processor (one-folder build).
+# PyInstaller spec for Hexume (one-folder build).
 # Build with scripts/build-windows.ps1 - it generates dissect's static plugin
 # list first, which frozen builds need (dissect normally scans its package
 # folders for plugins, and those are inside the PyInstaller archive).
@@ -38,9 +38,9 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="dfir-processor",
+    name="hexume",
     console=False,               # GUI app; --self-test writes its report to a file
     version=os.path.join(SPECPATH, "version_info.txt"),
     upx=False,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="dfir-processor", upx=False)
+coll = COLLECT(exe, a.binaries, a.datas, name="hexume", upx=False)

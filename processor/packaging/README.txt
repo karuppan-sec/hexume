@@ -1,8 +1,9 @@
-DFIR Processor 0.2.3 for Windows (x64)
-======================================
+Hexume 0.2.3 for Windows (x64)   (formerly DFIR Processor)
+==============================
 
-Run dfir-processor.exe. Keep all files of this folder together.
+Run hexume.exe. Keep all files of this folder together.
 Requirements: Windows 10 or 11, 64-bit. No Python installation needed.
+Settings from DFIR Processor are carried over on the first start.
 
 First start
 1. Download Eric Zimmerman's tools (not included) with Get-ZimmermanTools.ps1
@@ -11,22 +12,36 @@ First start
                      (AmcacheParser, SQLECmd and WxTCmd have no .NET 4 build)
      -NetVersion 10  all tools, needs the .NET 10 runtime
 2. Settings > Eric Zimmerman's tools > choose that folder.
-3. New Case > choose an E01/raw/VMDK/VHDX image, a DFIR Imager collection
-   (.zip from "Targeted logical" or "Windows artifacts" mode), or a triage
-   folder (KAPE output). Details from the DFIR Imager's .case.json are filled
-   in automatically when it sits next to the evidence.
+3. New case: a guided intake, one step per screen, Back / Next.
+     Evidence      a disk image (E01 with all its segments, dd / raw, VMDK,
+                   VHDX), a Hexume Imager collection (.zip), or a folder.
+                   Shows the segments, size, and the notes stored in an E01.
+     Case details  filled in from the Hexume Imager's .case.json or the
+                   E01's own notes; this step creates the case.
+     Verify        re-reads the evidence and compares its hashes (see below),
+                   or skip and verify later from the Overview.
+     Process       Quick triage, Full, Custom, or Not now.
+     Review        progress, then where to go next.
 
 Evidence is only ever opened read-only. YARA scans read files into memory;
 nothing from the evidence is executed.
 
+Verification
+  Reads the whole evidence once and computes MD5, SHA-1 and (optional,
+  same pass) SHA-256. Compares them with the hashes stored inside an E01,
+  the Hexume Imager's .case.json, an acquisition log next to the image
+  (<image>.txt, "MD5 checksum: ...") or .md5 / .sha1 / .sha256 files, and
+  a hash you paste from the paperwork. Each E01 chunk's own checksum is
+  checked too, so damage is located. Collections: the .zip's hash, then
+  every file against the manifest inside it. Every check is kept in the
+  case (Overview > Evidence > History) and as a report in <case>\reports\.
+
 Overview and Process
-  A new case opens on "Evidence loaded - not processed yet" with what was
-  found (operating system, drives, user profiles) and Start processing. It
-  warns when no Windows installation was found. After processing the same
-  banner gives a one-line result; failed modules are named, View log opens
-  the case log. On the Process page every module has one coloured status:
-  green records, grey "Not in this evidence" (hover: where it looked) or
-  "Ran - no records", amber "<tool> missing - Set up", red "Failed - Log".
+  The Evidence card shows whether the evidence is verified, with Verify
+  again and History; a hash mismatch turns the banner red. On the Process
+  page every module has one coloured status: green records, grey "Not in
+  this evidence" (hover: where it looked) or "Ran - no records", amber
+  "<tool> missing - Set up", red "Failed - Log".
 
 Appearance
   The moon / sun switch at the bottom of the sidebar changes between light
@@ -61,17 +76,18 @@ Artifacts
   contain the text and, on the right, the text in every field of the
   selected record.
 
-Mimir (top of the Artifacts tree)
+Mimir (its own page in the sidebar)
   Choose a user and a time window: Mimir builds one timeline from event
   logs, Prefetch, Amcache, ShimCache, registry, LNK / jump lists, browser
-  history / downloads and YARA hits, and tells stories such as "RDP logon
-  from <IP>, then downloaded and ran <file>, then persistence". Every step
-  says why it is linked and opens its source record. Routine system noise
-  is hidden unless it is part of a story ("All activity" shows everything).
+  history / downloads and YARA hits. Each fact says what it shows, what it
+  does not show and how exact its time is; a coverage line says what this
+  evidence can and cannot answer. Remote desktop is counted only from a
+  remote address (console sign-ins are not RDP); outgoing RDP and Hyper-V
+  VM consoles are told apart. Every fact opens its source record.
   Rule-based: it points at evidence to check, it does not decide.
 
 Logs (for troubleshooting)
-  %LOCALAPPDATA%\DFIR-Suite\DFIR Processor\logs\dfir-processor.log
+  %LOCALAPPDATA%\Hexume\logs\hexume.log
   Every action and every error with full details. Settings > Logging has
   "Detailed logging" (adds debug messages from dissect) and "Open Log
   Folder". Error messages have "Show Details" with the full error. Start
@@ -79,18 +95,18 @@ Logs (for troubleshooting)
   its own log in <case>\logs\processor.log.
 
 Check an installation (writes a JSON report):
-    dfir-processor.exe --self-test report.json [--evidence image.E01]
+    hexume.exe --self-test report.json [--evidence image.E01]
 
-Known limits in 0.2.3
+Known limits
 - Not yet validated end to end on an E01 of a Windows system disk. Tested
   on a real 16 GB multi-segment E01 of a USB stick (FAT32, no Windows),
   triage folders and collections with genuine LNK files, YARA test rules,
   and dissect itself. The VM launch was tested with a small E01 without an
   operating system (VM created and started, isolated; no OS to boot).
-- Mimir is tested on a fictional case in EZ tools' formats and has built
-  its index from one real triage collection; its stories on real data have
-  not been reviewed yet. AmcacheParser and SQLECmd columns follow their
-  documentation and were not yet checked against real output.
+- Ex01 (EWF2) images get a baseline hash of their files, not a check
+  against stored hashes.
+- Mimir's stories repeat for repeated detections; its stories on real data
+  have not been fully reviewed yet.
 
 Third-party licenses: see THIRD-PARTY-NOTICES.txt (includes AGPL-3.0 and
 WinFsp notices).

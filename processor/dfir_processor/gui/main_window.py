@@ -13,15 +13,17 @@ from ..core.case import Case
 from ..core.evidence import open_evidence
 from . import theme
 from .page_artifacts import ArtifactsPage
+from .page_intake import IntakePage
 from .page_mimir import MimirPage
 from .page_mount import MountPage
 from .page_overview import OverviewPage
 from .page_process import ProcessPage
 from .page_settings import SettingsPage
 from .page_vm import VmPage
-from .page_welcome import NewCaseDialog, WelcomePage
+from .page_welcome import WelcomePage
 from .page_yara import YaraPage
 from .state import AppState
+from .verify_ui import integrity, tone_color, tone_mark
 from .widgets import ThemeSwitch, glyph_icon, label
 from .workers import Task
 
@@ -68,6 +70,9 @@ class MainWindow(QMainWindow):
         head.setSpacing(1)
         head.addWidget(name)
         head.addWidget(self.case_caption)
+        self.integrity_lbl = label("", "appCaption")       # evidence integrity: verified / not verified / mismatch
+        self.integrity_lbl.setTextFormat(Qt.RichText)
+        head.addWidget(self.integrity_lbl)
         sl.addLayout(head)
         self.nav = QListWidget()
         self.nav.setIconSize(QSize(18, 18))
@@ -105,7 +110,10 @@ class MainWindow(QMainWindow):
             "vm": VmPage(self.state),
             "settings": SettingsPage(self.state),
         }
+        self.intake = IntakePage(self.state, self.pages["process"])
+        self.intake.create_case = self._create_case
         self.stack.addWidget(self.welcome)
+        self.stack.addWidget(self.intake)
         for p in self.pages.values():
             self.stack.addWidget(p)
         h.addWidget(self.stack, 1)
@@ -122,6 +130,9 @@ class MainWindow(QMainWindow):
         self.pages["mimir"].navigate.connect(self.go)
         self.pages["mimir"].openSource.connect(self.open_source)
         self.close_btn.clicked.connect(self.close_case)
+        self.intake.leave.connect(self._leave_intake)
+        self.intake.cancelled.connect(lambda: self.stack.setCurrentWidget(self.welcome))
+        self.state.verificationChanged.connect(self._show_integrity)
         self.state.caseChanged.connect(self._case_changed)
         self.state.themeChanged.connect(self._retheme_pages)
         self.state.busyChanged.connect(lambda b: self.close_btn.setEnabled(not b))
@@ -146,6 +157,8 @@ class MainWindow(QMainWindow):
     def _retheme_pages(self):
         p = self.pages
         self.welcome.refresh()
+        self.intake.retheme()
+        self._show_integrity()
         if self.state.case:
             p["overview"].refresh()
             p["process"].refresh()
@@ -171,6 +184,13 @@ class MainWindow(QMainWindow):
                 self.nav.setCurrentRow(i)
                 return
 
+    def _show_integrity(self):
+        tone, text, tip = integrity(self.state.case)
+        self.integrity_lbl.setText(f"<span style='color:{tone_color(tone)}'>{tone_mark(tone)} {text}</span>"
+                                   if text else "")
+        self.integrity_lbl.setToolTip(tip)
+        self.integrity_lbl.setVisible(bool(text))
+
     def _nav_changed(self, item, _prev):
         if not item:
             return
@@ -187,10 +207,13 @@ class MainWindow(QMainWindow):
             if it.data(Qt.UserRole) != "settings":
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if case else Qt.NoItemFlags)
         self.close_btn.setVisible(bool(case))
+        self._show_integrity()
         if case:
             i = case.info
             self.case_caption.setText(" · ".join(x for x in (i.case_number, i.evidence_number) if x) or case.root.name)
             self.setWindowTitle(f"{i.case_number or case.root.name} — {APP_NAME}")
+            if self.stack.currentWidget() is self.intake:        # the guided intake carries on
+                return
             self.go("overview")
             self.stack.setCurrentWidget(self.pages["overview"])
         else:
@@ -202,15 +225,28 @@ class MainWindow(QMainWindow):
 
     # -- case lifecycle -----------------------------------------------------
     def new_case(self):
-        dlg = NewCaseDialog(self)
-        if dlg.exec() != NewCaseDialog.Accepted:
+        """The guided intake: evidence, case details, verify, process, review."""
+        if self.state.busy:
             return
-        try:
-            case = Case.create(dlg.case_folder, dlg.info)
-        except Exception as e:
-            QMessageBox.critical(self, "New Case", str(e))
-            return
+        if self.state.case:
+            self.state.set_case(None, None)
+        self.intake.begin()
+        self.nav.clearSelection()
+        self.stack.setCurrentWidget(self.intake)
+
+    def _create_case(self, folder: Path, info) -> Case:
+        """Called by the intake on "Create case": create it, then open the evidence in the background."""
+        case = Case.create(folder, info)
+        case.log(f"Case created with the guided intake; evidence {info.image_path}")
         self._attach_evidence(case)
+        return case
+
+    def _leave_intake(self, key: str):
+        if not self.state.case:
+            self.stack.setCurrentWidget(self.welcome)
+            return
+        self.stack.setCurrentWidget(self.pages.get(key, self.pages["overview"]))
+        self.go(key if key in self.pages else "overview")
 
     def open_case(self, folder: str = ""):
         if not folder:

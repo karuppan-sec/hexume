@@ -199,6 +199,11 @@ class OverviewPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(14)
         self.ev_card = Card("Evidence")         # first: it is what the investigator checks before processing
+        self.integrity = QLabel()               # verified / not verified / mismatch, with Verify and History
+        self.integrity.setTextFormat(Qt.RichText)
+        self.integrity.setWordWrap(True)
+        self.integrity.linkActivated.connect(self._integrity_link)
+        self.ev_card.add(self.integrity)
         self.ev_grid = KeyValueGrid()
         self.ev_card.add(self.ev_grid)
         self.case_card = Card("Case")
@@ -218,6 +223,8 @@ class OverviewPage(QWidget):
         state.caseChanged.connect(self.refresh)
         state.dataChanged.connect(self.refresh)
         state.processingChanged.connect(self._update_banner)
+        state.verificationChanged.connect(self._show_integrity)
+        state.verificationChanged.connect(self._update_banner)
         state.busyChanged.connect(lambda _b: self._update_banner())
 
     # -- actions ------------------------------------------------------------------
@@ -229,6 +236,42 @@ class OverviewPage(QWidget):
         if case:
             log = case.logs / "processor.log"
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(log if log.exists() else case.logs)))
+
+    # -- integrity -------------------------------------------------------------------
+    def _show_integrity(self):
+        from .verify_ui import integrity, tone_color, tone_mark
+        from .widgets import link
+        case = self.state.case
+        if not case:
+            return
+        tone, text, tip = integrity(case)
+        lines = tip.splitlines() if tone != "none" else []
+        detail = lines[0].split(" · ", 1)[-1] if lines else ""
+        when = lines[1] if len(lines) > 1 else ""
+        head = (f"<span style='color:{tone_color(tone)}; font-weight:600'>{tone_mark(tone)} "
+                f"{escape(text.split(' · ')[0])}</span>")
+        sub = " · ".join(x for x in (escape(detail), escape(when)) if x)
+        links = [link("Verify&nbsp;now" if tone == "none" else "Verify&nbsp;again", "verify")]
+        if tone != "none":
+            links.append(link("History", "history"))
+        self.integrity.setText(head + (f"<span style='color:{theme.SECONDARY}'>&nbsp;&nbsp;{sub}</span>" if sub else "")
+                               + "&nbsp;&nbsp;&nbsp;" + "&nbsp;&nbsp;".join(links))
+        self.integrity.setToolTip(tip)
+
+    def _integrity_link(self, href: str):
+        from .verify_ui import HistoryDialog, VerifyDialog
+        case = self.state.case
+        if not case:
+            return
+        if href == "verify":
+            if self.state.busy:
+                return
+            from pathlib import Path
+            if not Path(case.info.image_path).exists():
+                return
+            VerifyDialog(self.state, self).exec()
+        elif href == "history":
+            HistoryDialog(case, self).exec()
 
     # -- banner -------------------------------------------------------------------
     def _update_banner(self):
@@ -254,6 +297,18 @@ class OverviewPage(QWidget):
                 primary=("Retry", self.retryEvidence.emit))
             return
 
+        from .verify_ui import integrity
+        tone, _text, tip = integrity(case)
+        if tone == "bad" and p is None:                  # the evidence does not match its acquisition hash
+            b.show_state(
+                "error", "The evidence does not match its acquisition hash",
+                escape(tip.splitlines()[0].split(" · ", 1)[-1]) + ". Do not rely on it until this is explained: "
+                "check the copy, verify the original, and record what you find. Processing is still possible.",
+                primary=("Verify again", lambda: self._integrity_link("verify")),
+                secondary=("History", lambda: self._integrity_link("history")),
+                link=("Process anyway", self._go_process))
+            return
+
         if p is not None:                                # processing right now
             b.show_state(
                 "info", f"Processing · {p['done']} of {p['total']} modules done",
@@ -277,7 +332,7 @@ class OverviewPage(QWidget):
         if summary["unfinished"]:
             b.show_state(
                 "warn", "The last processing run did not finish",
-                "The Processor closed while modules were still running, so some artifacts may be missing. "
+                "Hexume closed while modules were still running, so some artifacts may be missing. "
                 "Run processing again to complete them.",
                 primary=("Process again", self._go_process), secondary=("View log", self._view_log))
             return
@@ -332,6 +387,7 @@ class OverviewPage(QWidget):
         if src and src.info.warnings:
             ev.append(("Warnings", "\n".join(src.info.warnings[:5])))
         self.ev_grid.set_rows(ev)
+        self._show_integrity()
 
         tables = case.artifact_tables()
         self.t_tables.set(len(tables))

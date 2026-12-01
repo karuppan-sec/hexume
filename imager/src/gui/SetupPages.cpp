@@ -129,7 +129,7 @@ void SourcePage::enterPage()
 #else
         setBanner(m_privBanner, QStringLiteral("warn"),
                   tr("<b>Not running as root.</b> Disks are listed, but reading a block device requires root "
-                     "(e.g. <i>sudo dfir-imager</i> or pkexec)."));
+                     "(e.g. <i>sudo hexume-imager</i> or pkexec)."));
 #endif
     } else {
         setBanner(m_privBanner, QStringLiteral("info"),

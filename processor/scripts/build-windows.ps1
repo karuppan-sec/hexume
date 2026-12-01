@@ -1,4 +1,4 @@
-# Builds dist\dfir-processor\dfir-processor.exe (one-folder PyInstaller build).
+# Builds dist\hexume\hexume.exe (one-folder PyInstaller build).
 #   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -14,7 +14,7 @@ if ($LASTEXITCODE -ne 0) { throw "build_pluginlist failed" }
 try {
     # 2. PyInstaller
     Push-Location $root
-    & $py -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\dfir-processor.spec
+    & $py -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\hexume.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
     Pop-Location
 }
@@ -22,4 +22,4 @@ finally {
     # Development runs keep discovering plugins dynamically.
     Remove-Item $pluginList -Force -ErrorAction SilentlyContinue
 }
-Write-Host "Done: $root\dist\dfir-processor\dfir-processor.exe"
+Write-Host "Done: $root\dist\hexume\hexume.exe"

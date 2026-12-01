@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DFIRImager VERSION 0.2.2 LANGUAGES CXX)
-set(DFIR_APP_NAME "DFIR Imager")
+project(HexumeImager VERSION 0.2.2 LANGUAGES CXX)
+set(DFIR_APP_NAME "Hexume Imager")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -117,13 +117,13 @@ dfir_add_core(dfir_imager_core)
 if(WIN32)
     set(WIN_RES resources/imager.rc)
 endif()
-qt_add_executable(dfir-imager WIN32 src/main.cpp ${GUI_SOURCES} ${WIN_RES})
-target_link_libraries(dfir-imager PRIVATE dfir_imager_core Qt6::Widgets)
-target_include_directories(dfir-imager PRIVATE resources)   # lets windres find app.manifest
+qt_add_executable(hexume-imager WIN32 src/main.cpp ${GUI_SOURCES} ${WIN_RES})
+target_link_libraries(hexume-imager PRIVATE dfir_imager_core Qt6::Widgets)
+target_include_directories(hexume-imager PRIVATE resources)   # lets windres find app.manifest
 
 if(WIN32 AND DFIR_REQUIRE_ADMIN)
     if(MSVC)
-        target_sources(dfir-imager PRIVATE resources/app.manifest)
+        target_sources(hexume-imager PRIVATE resources/app.manifest)
     else()
         set_source_files_properties(resources/imager.rc PROPERTIES COMPILE_DEFINITIONS DFIR_EMBED_MANIFEST)
         set_property(SOURCE resources/imager.rc APPEND PROPERTY OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/resources/app.manifest)
@@ -131,15 +131,15 @@ if(WIN32 AND DFIR_REQUIRE_ADMIN)
 endif()
 
 if(MSVC)
-    target_compile_options(dfir-imager PRIVATE /W4 /utf-8)
+    target_compile_options(hexume-imager PRIVATE /W4 /utf-8)
 else()
-    target_compile_options(dfir-imager PRIVATE -Wall -Wextra)
+    target_compile_options(hexume-imager PRIVATE -Wall -Wextra)
 endif()
 
 option(DFIR_BUILD_TESTS "Build the engine test and the GUI snapshot tool" OFF)
 if(DFIR_BUILD_TESTS)
     # Test-only copy of the core with fault injection (DFIR_TEST_* env vars).
-    # The shipped dfir-imager never contains this code.
+    # The shipped hexume-imager never contains this code.
     dfir_add_core(dfir_imager_core_fi)
     target_compile_definitions(dfir_imager_core_fi PUBLIC DFIR_FAULT_INJECTION)
     add_executable(engine_test tests/engine_test.cpp)
@@ -150,4 +150,4 @@ if(DFIR_BUILD_TESTS)
     target_link_libraries(gui_snapshot PRIVATE dfir_imager_core_fi Qt6::Widgets)
 endif()
 
-install(TARGETS dfir-imager RUNTIME DESTINATION bin)
+install(TARGETS hexume-imager RUNTIME DESTINATION bin)

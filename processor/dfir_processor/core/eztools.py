@@ -1,6 +1,6 @@
 """Eric Zimmerman's tools: discovery and the processing modules built on them.
 
-The tools are not bundled. Point the Processor at a folder created by
+The tools are not bundled. Point Hexume at a folder created by
 Get-ZimmermanTools.ps1 (https://ericzimmerman.github.io). Both the .NET 4 and
 .NET 10 builds work; .NET 4 builds run on the .NET Framework that ships with
 Windows, .NET 10 builds need the .NET 10 runtime.

@@ -15,11 +15,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription",  "DFIR Imager - forensic disk acquisition"
+      VALUE "FileDescription",  "Hexume Imager - forensic disk acquisition"
       VALUE "FileVersion",      "0.2.2"
-      VALUE "ProductName",      "DFIR Suite"
+      VALUE "ProductName",      "Hexume"
       VALUE "ProductVersion",   "0.2.2"
-      VALUE "OriginalFilename", "dfir-imager.exe"
+      VALUE "OriginalFilename", "hexume-imager.exe"
     END
   END
   BLOCK "VarFileInfo"

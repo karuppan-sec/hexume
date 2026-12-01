@@ -29,7 +29,7 @@ class SettingsPage(QWidget):
         lay.addWidget(PageHeader("Settings"))
 
         card = Card("Eric Zimmerman's tools")
-        card.add(label("The Processor runs EZ tools but does not ship them. Download them with "
+        card.add(label("Hexume runs EZ tools but does not ship them. Download them with "
                        "Get-ZimmermanTools.ps1 from Eric Zimmerman's site, then choose the folder here. "
                        ".NET 4 builds run on the .NET Framework built into Windows; .NET 10 builds need the "
                        ".NET 10 runtime.", "secondary", wrap=True))
@@ -62,12 +62,27 @@ class SettingsPage(QWidget):
         aim.add(self.aim_status)
         lay.addWidget(aim)
 
+        ver = Card("Evidence verification")
+        ver.add(label("Verifying re-reads the whole evidence once and compares its hashes with those recorded at "
+                      "acquisition (stored in the E01, the Imager record, or files next to the image).", "secondary",
+                      wrap=True))
+        self.sha256_toggle = Toggle(state.verify_sha256)
+        ver.add(hbox(label("Also compute SHA-256"), None, self.sha256_toggle))
+        ver.add(label("MD5 and SHA-1 are always computed. SHA-256 is computed in the same pass, in parallel.",
+                      "tertiary", wrap=True))
+        self.require_toggle = Toggle(state.verify_required)
+        ver.add(hbox(label("Require verification in a new case"), None, self.require_toggle))
+        ver.add(label("The guided intake then has no \"Skip for now\" on its Verify step.", "tertiary", wrap=True))
+        self.sha256_toggle.toggled.connect(lambda on: setattr(self.state, "verify_sha256", on))
+        self.require_toggle.toggled.connect(lambda on: setattr(self.state, "verify_required", on))
+        lay.addWidget(ver)
+
         logs = Card("Logging")
-        logs.add(label("The Processor keeps a log of what it does and of every error, with full details, for "
+        logs.add(label("Hexume keeps a log of what it does and of every error, with full details, for "
                        "troubleshooting. Each case also has its own log in its logs folder.", "secondary", wrap=True))
         self.debug_toggle = Toggle(state.debug_logging)
         logs.add(hbox(label("Detailed logging"), None, self.debug_toggle))
-        logs.add(label("Adds debug messages from the Processor and from dissect (image and file-system access). "
+        logs.add(label("Adds debug messages from Hexume and from dissect (image and file-system access). "
                        "Turn it on to diagnose a problem; the log grows quickly.", "tertiary", wrap=True))
         open_logs = QPushButton("Open Log Folder")
         open_logs.setObjectName("link")

@@ -1,4 +1,4 @@
-"""PyInstaller entry point for dfir-processor.exe."""
+"""PyInstaller entry point for hexume.exe."""
 
 from dfir_processor.__main__ import main
 

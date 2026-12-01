@@ -1,4 +1,4 @@
-"""Installation check: dfir-processor --self-test report.json [--evidence PATH]
+"""Installation check: hexume --self-test report.json [--evidence PATH]
 
 Runs the processing core headless against a small generated triage folder
 (in a temporary directory) and writes a JSON report. Used to verify a
@@ -15,7 +15,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import APP_NAME, __version__
+from . import APP_NAME, SETTINGS, __version__
 
 
 def _step(report: dict, name: str, fn):
@@ -96,7 +96,7 @@ def run(report_path: str, evidence: str | None = None, ez_folder: str | None = N
         if folder is None:
             try:
                 from PySide6.QtCore import QSettings
-                folder = str(QSettings("DFIR-Suite", "DFIR Processor").value("eztools/folder", "") or "")
+                folder = str(QSettings(*SETTINGS).value("eztools/folder", "") or "")
             except Exception:
                 folder = ""
         ts = ToolSet.discover(folder)
@@ -130,7 +130,7 @@ def run(report_path: str, evidence: str | None = None, ez_folder: str | None = N
         folder = ""
         try:
             from PySide6.QtCore import QSettings
-            folder = str(QSettings("DFIR-Suite", "DFIR Processor").value("aim/folder", "") or "")
+            folder = str(QSettings(*SETTINGS).value("aim/folder", "") or "")
         except Exception:
             pass
         a = AimSetup.discover(folder)

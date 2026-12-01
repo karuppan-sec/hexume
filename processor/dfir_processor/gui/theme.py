@@ -3,7 +3,7 @@
 Every colour lives in the LIGHT / DARK palettes below. The module-level names (TEXT,
 ACCENT, ...) always hold the active palette, so code that reads `theme.X` while it paints
 or builds HTML follows the switch; pages re-render on AppState.themeChanged.
-The dark palette matches the DFIR Imager's dark appearance.
+The dark palette matches the Hexume Imager's dark appearance.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ LIGHT = dict(
     SCROLL="#c7c7cc", SCROLL_HOVER="#aeaeb2", TRACK="#e8e8ed", TOGGLE_OFF="#e3e3e8", KNOB="#ffffff",
     INFO_BG="#f0f6ff", INFO_BORDER="#cfe1fa", WARN_BG="#fff8eb", WARN_BORDER="#ffe1a8",
     ERROR_BG="#fff2f1", ERROR_BORDER="#ffcdc9", STORY_BG="#fbfbfd",
+    OK_BG="#effaf2", OK_BORDER="#bfe8cb",
 )
 
 DARK = dict(
@@ -53,6 +54,7 @@ DARK = dict(
     SCROLL="#3a4350", SCROLL_HOVER="#4c5666", TRACK="#21262d", TOGGLE_OFF="#30363d", KNOB="#e6edf3",
     INFO_BG="#0f2138", INFO_BORDER="#1f4a7a", WARN_BG="#272010", WARN_BORDER="#5c4515",
     ERROR_BG="#2a1416", ERROR_BORDER="#6e2a2a", STORY_BG="#11161d",
+    OK_BG="#10241a", OK_BORDER="#1f5a32",
 )
 
 DARK_MODE = False
@@ -68,7 +70,8 @@ def set_dark(dark: bool) -> None:
 
 def saved_dark() -> bool:
     from PySide6.QtCore import QSettings
-    return QSettings("DFIR-Suite", "DFIR Processor").value(SETTING, False) in (True, "true", "1", 1)
+    from .. import SETTINGS
+    return QSettings(*SETTINGS).value(SETTING, False) in (True, "true", "1", 1)
 
 
 def ui_font_family() -> str:
@@ -97,7 +100,7 @@ def icon_font_family() -> str | None:
 
 def _chevron() -> str:
     """Combo-box arrow in the current secondary colour (a stylesheet needs a file)."""
-    path = Path(tempfile.gettempdir()) / f"dfir-processor-chevron-{SECONDARY.lstrip('#')}.png"
+    path = Path(tempfile.gettempdir()) / f"hexume-chevron-{SECONDARY.lstrip('#')}.png"
     if not path.exists():
         pm = QPixmap(20, 12)
         pm.fill(Qt.transparent)
@@ -146,12 +149,23 @@ QMainWindow, QDialog {{ background: {CONTENT}; }}
 #banner[tone="ok"] {{ background: {CARD}; border: 1px solid {SEPARATOR}; }}
 #banner[tone="warn"] {{ background: {WARN_BG}; border: 1px solid {WARN_BORDER}; }}
 #banner[tone="error"] {{ background: {ERROR_BG}; border: 1px solid {ERROR_BORDER}; }}
+#banner[tone="verified"] {{ background: {OK_BG}; border: 1px solid {OK_BORDER}; }}
 #banner QLabel {{ background: transparent; }}
 #bannerTitle {{ font-family: "{disp}"; font-size: 13pt; font-weight: 600; }}
 #bannerTitle[slim="true"] {{ font-family: "{disp}"; font-size: 10pt; font-weight: 500; }}
 #bannerBody {{ color: {SECONDARY}; font-size: 10pt; }}
 #emptyTitle {{ font-family: "{disp}"; font-size: 15pt; font-weight: 600; }}
 #emptyBody {{ color: {SECONDARY}; font-size: 10pt; }}
+/* Guided intake: big choice tiles, footer */
+QPushButton#tile {{ background: {CARD}; border: 1px solid {SEPARATOR}; border-radius: 14px; padding: 0;
+    text-align: left; font-weight: 400; }}
+QPushButton#tile:hover {{ border: 1px solid {INPUT_BORDER}; background: {CARD}; }}
+QPushButton#tile:pressed {{ background: {CONTROL}; }}
+QPushButton#tile:checked {{ border: 2px solid {ACCENT}; background: {CARD}; }}
+QPushButton#tile:disabled {{ background: {DISABLED_BG}; border: 1px solid {DISABLED_BORDER}; }}
+#tileTitle {{ font-family: "{disp}"; font-size: 12.5pt; font-weight: 600; background: transparent; }}
+#tileBody {{ color: {SECONDARY}; font-size: 9.5pt; background: transparent; }}
+#intakeFooter {{ background: {CONTENT}; border-top: 1px solid {SEPARATOR}; }}
 #rowSeparator {{ background: {SEPARATOR}; max-height: 1px; min-height: 1px; border: none; }}
 
 /* Mimir: chips, panes, group list */

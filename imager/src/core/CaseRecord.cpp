@@ -98,7 +98,7 @@ QJsonObject CaseRecord::toJson(const AcquisitionSettings &s, const AcquisitionRe
         img[QStringLiteral("format")] = QStringLiteral("zip64-stored-collection");
         img[QStringLiteral("container")] = QFileInfo(r.containerPath).fileName();
         img[QStringLiteral("manifest")] = QFileInfo(r.manifestPath).fileName();
-        img[QStringLiteral("manifestInContainer")] = QStringLiteral("DFIR-Collection-Manifest.csv");
+        img[QStringLiteral("manifestInContainer")] = QStringLiteral("Hexume-Collection-Manifest.csv");
         img[QStringLiteral("destinationDir")] = s.destinationDir;
         img[QStringLiteral("baseName")] = s.baseName;
         QJsonArray files;

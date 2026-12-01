@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="DFIRSuite.Imager" version="0.2.1.0"/>
-  <description>DFIR Imager - forensic disk acquisition</description>
+  <assemblyIdentity type="win32" name="Hexume.Imager" version="0.2.1.0"/>
+  <description>Hexume Imager - forensic disk acquisition</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

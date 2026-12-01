@@ -86,7 +86,7 @@ def module_status(module, status: str, message: str, rows: int, tool_ok: bool,
     if status == "done":
         return "empty", "Ran · no records", "The tool ran on this evidence but produced no records."
     if status == "unfinished":
-        return "unfinished", "Did not finish", "The Processor closed while this module was running."
+        return "unfinished", "Did not finish", "Hexume closed while this module was running."
     return "", "", ""
 
 
@@ -341,6 +341,12 @@ class ProcessPage(QWidget):
                                    "total": len(keys), "fraction": 0.0})
         self.task.start()
         self._update_top()
+
+    def start_keys(self, keys: list[str]):
+        """Run exactly these modules (the guided intake's choice)."""
+        for k, t in self.toggles.items():
+            t.setChecked(k in keys and t.isEnabled())
+        self.start()
 
     def stop(self):
         if self.task:

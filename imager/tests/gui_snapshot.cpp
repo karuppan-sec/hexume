@@ -24,8 +24,8 @@ using namespace dfir;
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
-    QApplication::setOrganizationName(QStringLiteral("DFIR-Suite-Snapshot"));
-    QApplication::setApplicationName(QStringLiteral("DFIR Imager"));
+    QApplication::setOrganizationName(QStringLiteral("Hexume-Snapshot"));
+    QApplication::setApplicationName(QStringLiteral("Hexume Imager"));
     qRegisterMetaType<AcquisitionResult>("dfir::AcquisitionResult");
     applyTheme(app);
     const QString outDir = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral(".");

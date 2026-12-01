@@ -1,14 +1,14 @@
-"""Entry point:  python -m dfir_processor   (or dfir-processor.exe)
+"""Entry point:  python -m dfir_processor   (or hexume.exe)
 
-    dfir-processor                       start the application
-    dfir-processor --self-test OUT.json  check the installation, write a report
+    hexume                               start the application
+    hexume --self-test OUT.json          check the installation, write a report
                    [--evidence PATH] [--ez-folder DIR]
-    dfir-processor --mount EVIDENCE DRIVE [--label NAME] [--status FILE]
+    hexume --mount EVIDENCE DRIVE [--label NAME] [--status FILE]
                                          read-only, no-execute mount (needs WinFsp);
                                          runs until the process is stopped
     --debug                              detailed logging for this run (also: Settings > Logging)
 
-Log files: %LOCALAPPDATA%/DFIR-Suite/DFIR Processor/logs/
+Log files: %LOCALAPPDATA%/Hexume/logs/
 """
 
 import sys
@@ -19,9 +19,30 @@ def _debug_setting(args: list[str]) -> bool:
         return True
     try:
         from PySide6.QtCore import QSettings
-        return QSettings("DFIR-Suite", "DFIR Processor").value("log/debug", False) in (True, "true", "1", 1)
+
+        from . import SETTINGS
+        return QSettings(*SETTINGS).value("log/debug", False) in (True, "true", "1", 1)
     except Exception:
         return False
+
+
+def _carry_over_settings() -> None:
+    """First start after the rename to Hexume: copy the settings saved as "DFIR Processor"."""
+    try:
+        from PySide6.QtCore import QSettings
+
+        from . import OLD_SETTINGS, SETTINGS
+        new = QSettings(*SETTINGS)
+        if new.value("meta/carried_over", False) in (True, "true", "1", 1):
+            return
+        old = QSettings(*OLD_SETTINGS)
+        for key in old.allKeys():
+            if not new.contains(key):
+                new.setValue(key, old.value(key))
+        new.setValue("meta/carried_over", True)
+        new.sync()
+    except Exception:
+        pass
 
 
 def main() -> int:
@@ -30,12 +51,12 @@ def main() -> int:
         from .core import applog
         from .selftest import run
 
-        applog.setup("dfir-processor-selftest", debug=_debug_setting(args))
+        applog.setup("hexume-selftest", debug=_debug_setting(args))
 
         def opt(name):
             return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
 
-        out = args[1] if len(args) > 1 and not args[1].startswith("--") else "dfir-processor-selftest.json"
+        out = args[1] if len(args) > 1 and not args[1].startswith("--") else "hexume-selftest.json"
         return run(out, evidence=opt("--evidence"), ez_folder=opt("--ez-folder"))
 
     if args and args[0] == "--mount" and len(args) >= 3:
@@ -48,17 +69,18 @@ def main() -> int:
 
     from .core import applog
 
-    applog.setup("dfir-processor", debug=_debug_setting(args))
+    applog.setup("hexume", debug=_debug_setting(args))
 
     from PySide6.QtWidgets import QApplication
 
-    from . import APP_NAME
+    from . import APP_NAME, SETTINGS
     from .gui import theme
     from .gui.main_window import MainWindow
 
+    _carry_over_settings()
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setOrganizationName("DFIR-Suite")
+    app.setOrganizationName(SETTINGS[0])
     theme.apply(app)
     w = MainWindow()
     w.show()

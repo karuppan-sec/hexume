@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Linux build: installs dependencies (Debian/Ubuntu, Fedora or Arch), builds
-# libewf from the pinned release if needed, then builds dfir-imager.
+# libewf from the pinned release if needed, then builds hexume-imager.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,4 +31,4 @@ fi
 
 cmake -S "${ROOT}" -B "${ROOT}/build/linux" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "${ROOT}/build/linux"
-echo ">> Done: ${ROOT}/build/linux/dfir-imager   (run with: sudo -E ${ROOT}/build/linux/dfir-imager)"
+echo ">> Done: ${ROOT}/build/linux/hexume-imager   (run with: sudo -E ${ROOT}/build/linux/hexume-imager)"

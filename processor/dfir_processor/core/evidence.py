@@ -365,7 +365,7 @@ class DissectSource(EvidenceSource):
                 info.drives = sorted(k.upper() for k in self._letter_fs)
                 info.system_drive = info.drives[0]
                 info.warnings.append("No Windows installation found; volumes are shown as "
-                                     f"{', '.join(info.drives)} in on-disk order (letters assigned by the Processor)")
+                                     f"{', '.join(info.drives)} in on-disk order (letters assigned by Hexume)")
         try:
             for v in t.volumes:
                 info.volumes.append({
@@ -496,12 +496,12 @@ class DissectSource(EvidenceSource):
 
 # =============================================================================
 class ZipSource(EvidenceSource):
-    """A DFIR Imager collection container (or any ZIP in KAPE "C/..." layout).
+    """A Hexume Imager collection container (or any ZIP in KAPE "C/..." layout).
 
     Read-only. Timestamps come from the Imager's manifest (NTFS created /
     modified / accessed) when it is present, otherwise from the ZIP entry."""
 
-    MANIFEST = "DFIR-Collection-Manifest.csv"
+    MANIFESTS = ("Hexume-Collection-Manifest.csv", "DFIR-Collection-Manifest.csv")   # new name, before the rename
 
     def __init__(self, path: Path):
         import csv
@@ -529,8 +529,12 @@ class ZipSource(EvidenceSource):
                 self._dirs.setdefault(parent, {})[child.lower()] = (child, i < len(path_parts) - 1)
             self._files["/".join(path_parts).lower()] = info
         self._times: dict[str, dict] = {}
+        names = set(self._zip.namelist())
+        manifest = next((m for m in self.MANIFESTS if m in names), None)
         try:
-            with self._zip.open(self.MANIFEST) as fh:
+            if manifest is None:
+                raise KeyError("no manifest")
+            with self._zip.open(manifest) as fh:
                 for row in csv.DictReader(io.TextIOWrapper(fh, "utf-8-sig")):
                     a = row.get("archive_path", "").strip("/")
                     if a and len(a) > 2 and a[1] == "/":
@@ -541,7 +545,7 @@ class ZipSource(EvidenceSource):
         self.info = EvidenceInfo(kind="collection", path=str(self.path), system_drive=system or "C:",
                                  drives=sorted(drives), os="windows" if system else "unknown")
         if self._times:
-            self.info.os_version = "DFIR Imager collection"
+            self.info.os_version = "Hexume Imager collection"
 
     def _key(self, path: str) -> str:
         drive, rest = split_drive(path)

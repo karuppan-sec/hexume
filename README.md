@@ -1,20 +1,21 @@
-# DFIR Suite
+# Hexume
 
-Two tools that make acquisition and processing of evidence easier:
+Two tools that make acquisition and processing of evidence easier. Formerly *DFIR Suite*: the DFIR Processor is now
+**Hexume** and the DFIR Imager is now **Hexume Imager**; their settings carry over on the first start.
 
 | Tool | Status | What it does |
 |---|---|---|
-| **Imager** (`imager/`) | 0.2.2 | Three modes: **full disk** imaging to E01 / raw, **targeted logical** collection of chosen files and folders, and **Windows forensic artifacts** only. Case details, primary-copy HDD serial, hashing, verification, live sector map and reports. |
-| **Processor** (`processor/`) | 0.2.3 | Opens images, Imager collections or triage folders, extracts Windows artifacts and parses them with Eric Zimmerman's tools, YARA-scans user files, review UI, **Mimir** per-user stories stitched from the artifacts, one-click **read-only / no-execute mount**, and **boots disk images as an isolated Hyper-V VM** through Arsenal Image Mounter. |
+| **Hexume Imager** (`imager/`) | 0.2.2 | Three modes: **full disk** imaging to E01 / raw, **targeted logical** collection of chosen files and folders, and **Windows forensic artifacts** only. Case details, primary-copy HDD serial, hashing, verification, live sector map and reports. |
+| **Hexume** (`processor/`) | 0.2.3 | Opens images, Imager collections or triage folders through a **guided intake**, **verifies the evidence's hashes**, extracts Windows artifacts and parses them with Eric Zimmerman's tools, YARA-scans user files, review UI, **Mimir** per-user stories stitched from the artifacts, one-click **read-only / no-execute mount**, and **boots disk images as an isolated Hyper-V VM** through Arsenal Image Mounter. |
 
-Stack: C++17 + Qt 6 + libewf for the Imager; Python + PySide6 for the Processor. Both have a light and a dark
+Stack: C++17 + Qt 6 + libewf for Hexume Imager; Python + PySide6 for Hexume. Both have a light and a dark
 appearance, switched with the moon / sun switch at the bottom of the sidebar (remembered between starts).
 
 Releases (Windows x64, pre-release): [GitHub Releases](https://github.com/karuppan-sec/DFIR-Suite/releases).
 
 ---
 
-## Imager
+## Hexume Imager
 
 Light, minimal interface by default; the switch at the bottom of the sidebar changes to the dark appearance and
 back, live. The start screen offers three modes:
@@ -31,9 +32,9 @@ back, live. The start screen offers three modes:
   file's NTFS created / modified / accessed times in the ZIP's NTFS extra field (7-Zip and Windows show them).
   The archive keeps the original hierarchy; artifact collections are laid out as `C/Windows/...`,
   `C/Users/<name>/...`.
-- **Manifest**: `DFIR-Collection-Manifest.csv` inside the ZIP and next to it: per file status, method, source and
-  archive path, size, MD5, SHA-1, SHA-256, CRC-32, the four NTFS timestamps (UTC), attributes, and why a file
-  was skipped.
+- **Manifest**: `Hexume-Collection-Manifest.csv` (`DFIR-Collection-Manifest.csv` before the rename) inside the
+  ZIP and next to it: per file status, method, source and archive path, size, MD5, SHA-1, SHA-256, CRC-32, the four
+  NTFS timestamps (UTC), attributes, and why a file was skipped.
 - **Locked files** (registry hives, event logs, `$MFT`, `$LogFile`, `$UsnJrnl:$J`): read from the raw NTFS volume
   with [libfsntfs](https://github.com/libyal/libfsntfs) when the Imager runs as administrator and the source is a
   volume root, so they are collected while Windows is running and without changing access times. Otherwise the
@@ -44,7 +45,7 @@ back, live. The start screen offers three modes:
   Symbolic links and junctions are never followed; Public / Default profiles are skipped.
 - **Verification**: re-reads the finished container, checks every entry's CRC-32 and SHA-256 against the
   manifest, and hashes the whole container (MD5, SHA-1, SHA-256, in the case record and report).
-- Same case record (`.case.json`), log and HTML/PDF report as disk images; the Processor opens the ZIP directly.
+- Same case record (`.case.json`), log and HTML/PDF report as disk images; Hexume opens the ZIP directly.
 
 ### Full disk imaging: features
 
@@ -74,7 +75,7 @@ back, live. The start screen offers three modes:
 - **Safety checks**: refuses to write onto the source disk, warns about free space, never overwrites existing files.
 - **Outputs** next to the image:
   - `<name>.log`: UTC-timestamped audit log
-  - `<name>.case.json` (+ `.sha256`): full machine-readable case record (read by the Processor later)
+  - `<name>.case.json` (+ `.sha256`): full machine-readable case record (read by Hexume later)
   - `<name>.report.pdf` / `.report.html`: acquisition report with sector map and a sign-off block
   - `<name>.mapfile` (ddrescue format) and `<name>.sectormap.png`
 
@@ -110,7 +111,7 @@ Configure with `-DDFIR_REQUIRE_ADMIN=OFF` for a development build that runs unel
 
 ```bash
 imager/scripts/build-linux.sh
-sudo -E imager/build/linux/dfir-imager
+sudo -E imager/build/linux/hexume-imager
 ```
 
 #### Options
@@ -134,7 +135,7 @@ Configure with `-DDFIR_BUILD_TESTS=ON` to build:
   the live sector map mid-acquisition and the Complete page.
 
 Both test tools link a separate copy of the core built with `DFIR_FAULT_INJECTION`, which reads these
-environment variables. The shipped `dfir-imager` never contains this code.
+environment variables. The shipped `hexume-imager` never contains this code.
 
 | Variable | Effect |
 |---|---|
@@ -173,7 +174,7 @@ libfsntfs's full error chain, root cause first.
 
 Not yet tested: a physically failing disk (only simulated faults so far), cancel mid-acquisition, Linux build.
 
-### Roadmap (Imager)
+### Roadmap (Hexume Imager)
 
 - HPA / DCO detection (ATA pass-through), NVMe namespace info
 - Per-segment hashes in the case record; hashing of a second copy for the working copy
@@ -184,7 +185,7 @@ Not yet tested: a physically failing disk (only simulated faults so far), cancel
 
 ---
 
-## Processor
+## Hexume
 
 Python 3.12 + PySide6, minimal Apple-style interface in light or dark (switch at the bottom of the sidebar; the dark
 palette matches the Imager's).
@@ -198,9 +199,24 @@ palette matches the Imager's).
    *"found no artifacts"*, a run that did not finish, or evidence that is missing / will not open (**Retry**). It
    warns when **no Windows installation** was found, so most modules would find nothing.
 
-1. **New Case**: choose an E01/raw/VMDK/VHDX image (opened through
-   [dissect](https://github.com/fox-it/dissect), AGPL-3.0), a DFIR Imager collection (`.zip`, read in place with the
-   manifest's original timestamps) or a triage folder (e.g. KAPE output). If the Imager's `<name>.case.json` sits
+1. **New case** is a guided intake, one step per screen with big choices and **Back / Next** (finished steps stay
+   clickable; **Open workspace** leaves it at any point): **Evidence** (disk image, Imager collection or folder;
+   segments, size and the notes stored in an E01 are shown), **Case details** (filled in from the Imager's
+   `.case.json` or the E01's own notes; creates the case), **Verify** (below; or skip and verify later), **Process**
+   (Quick triage, Full, Custom or Not now) and **Review** (progress, then where to go next).
+
+   **Verification** re-reads the evidence once and computes MD5, SHA-1 and SHA-256 in parallel (about 400 MiB/s: a
+   16 GB, five-segment E01 in 37 s). It compares them with the hashes stored inside the E01 (hash / digest / xhash
+   sections), the Imager's `.case.json`, an acquisition log or `.md5` / `.sha1` / `.sha256` files next to the image,
+   or a hash pasted from the paperwork, and checks every E01 chunk's own Adler-32, so damage is located.
+   Collections: the ZIP's hash, then every file against the manifest inside it. Each check is kept in `case.db` and
+   the case log, with a report in `<case>/reports/`; the Overview's Evidence card has **Verify again** and
+   **History**, the sidebar shows *Verified / Not verified / Hash mismatch*, and a mismatch turns the Overview
+   banner red.
+
+   The evidence is opened through
+   [dissect](https://github.com/fox-it/dissect) (AGPL-3.0): E01/raw/VMDK/VHDX images, a Hexume Imager collection
+   (`.zip`, read in place with the manifest's original timestamps) or a triage folder (e.g. KAPE output). If the Imager's `<name>.case.json` sits
    next to the evidence, case details and acquisition / container hashes are filled in automatically.
    The evidence is only ever opened read-only.
 2. **Forensic-artifact bucket**: artifact files are copied out of the evidence into `<case>/extracted/` with the
@@ -277,16 +293,16 @@ Case folder layout: `case.json`, `case.db` (SQLite: artifact tables, event-log v
 Mimir index), `extracted/`, `ez_output/<module>/`, `logs/`, `vm/`.
 
 **Evidence without Windows** (USB sticks, data disks, installer media): dissect finds no operating system and mounts
-the file systems without drive letters; the Processor then shows them as `D:`, `E:`, … in on-disk order (noted under
+the file systems without drive letters; Hexume then shows them as `D:`, `E:`, … in on-disk order (noted under
 Warnings on the Overview), and the YARA "User files" scope scans whole drives.
 
-**E01 segments** are found by the Processor itself, not by dissect's glob (which on Windows also matches the Imager's
+**E01 segments** are found by Hexume itself, not by dissect's glob (which on Windows also matches the Imager's
 `<name>.log` next to the image): only files with an EWF signature count, ordered by the segment number in their
 header; missing or duplicate segments are reported by number.
 
-**Logging**: `%LOCALAPPDATA%\DFIR-Suite\DFIR Processor\logs\dfir-processor.log` (rotating, 5 × 5 MB) records every
+**Logging**: `%LOCALAPPDATA%\Hexume\logs\hexume.log` (rotating, 5 × 5 MB) records every
 action and every error with its full traceback; everything written to a case's `logs/processor.log` is copied there
-too. **Settings → Logging → Detailed logging** (or `--debug`) adds debug output from the Processor and dissect. Error
+too. **Settings → Logging → Detailed logging** (or `--debug`) adds debug output from Hexume and dissect. Error
 messages show the root cause, with the traceback and log location under *Show Details*.
 
 ### Setup
@@ -318,12 +334,12 @@ cd processor
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 ```
 
-Produces `dist\dfir-processor\dfir-processor.exe` (one-folder build, no Python needed on the target). The script
+Produces `dist\hexume\hexume.exe` (one-folder build, no Python needed on the target). The script
 first generates dissect's static plugin list (`dissect.target.plugins._pluginlist`), which frozen builds need, and
 removes it again afterwards. Check any build or install with:
 
 ```powershell
-dfir-processor.exe --self-test report.json [--evidence image.E01]
+hexume.exe --self-test report.json [--evidence image.E01]
 ```
 
 ### Tests
@@ -333,7 +349,7 @@ cd processor
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-Tested so far (Windows 11): 43 unit tests, including event-log views and sections, the processing status and
+Tested so far (Windows 11): 59 unit tests, including event-log views and sections, the processing status and
 the Process page's per-module statuses, E01 segment discovery, and **Mimir** on a fictional case written in EZ
 tools' CSV formats (an RDP logon from an external IP, a download, its execution seen in Prefetch, Amcache, BAM and
 UserAssist, a service, Run key and scheduled task, Defender detections, a cleared Security log, account changes

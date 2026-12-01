@@ -1,4 +1,6 @@
-"""DFIR Suite Processor."""
+"""Hexume: forensic artifact processing, verification, YARA scanning and review."""
 
 __version__ = "0.2.3"
-APP_NAME = "DFIR Processor"
+APP_NAME = "Hexume"
+SETTINGS = ("Hexume", "Hexume")                   # QSettings organisation, application
+OLD_SETTINGS = ("DFIR-Suite", "DFIR Processor")   # before the rename to Hexume; carried over once

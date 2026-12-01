@@ -1,7 +1,7 @@
-DFIR Imager - third-party components
+Hexume Imager - third-party components
 ====================================
 
-This folder contains the following components next to dfir-imager.exe. Each
+This folder contains the following components next to hexume-imager.exe. Each
 remains under its own license; source code is available from each project.
 
 Component                     License                 Source

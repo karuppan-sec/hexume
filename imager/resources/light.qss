@@ -1,4 +1,4 @@
-/* DFIR Imager - minimal light theme (matches the DFIR Processor) */
+/* Hexume Imager - minimal light theme (matches Hexume) */
 
 * { font-family: "Segoe UI Variable Text", "Segoe UI", "Inter", "Noto Sans", sans-serif; font-size: 10pt; color: #1d1d1f; }
 QMainWindow, QDialog, #pageArea { background: #fbfbfd; }

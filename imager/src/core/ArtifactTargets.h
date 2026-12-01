@@ -1,5 +1,5 @@
 // Windows forensic artifacts collected in "Windows artifacts" mode.
-// Same set the DFIR Processor parses (modelled on common KAPE triage target sets).
+// Same set Hexume parses (modelled on common KAPE triage target sets).
 #pragma once
 
 #include <QString>

@@ -1,5 +1,5 @@
-DFIR Processor 0.2.2 - third-party components
-=============================================
+Hexume - third-party components
+================================
 
 This package bundles the following components. Each remains under its own
 license. Source code is available from each project (PyPI / GitHub).
@@ -10,7 +10,7 @@ dissect (Fox-IT / NCC Group):     AGPL-3.0
   dissect.target, .ntfs, .evidence,  https://github.com/fox-it/dissect
   .regf, .volume, ... and flow.record
   IMPORTANT: AGPL-3.0 requires that anyone who receives this program can
-  obtain its complete corresponding source code (DFIR Suite + dissect).
+  obtain its complete corresponding source code (Hexume + dissect).
 Qt 6 / PySide6 / Shiboken6        LGPL-3.0   https://www.qt.io/licensing
 yara-x (VirusTotal)               BSD-3-Clause
 Python 3.12 runtime               PSF License
@@ -29,7 +29,7 @@ fusepy                            ISC
 WinFsp 2.2 (Bill Zissimopoulos)   GPL-3.0 with a FLOSS exception
   winfsp/winfsp-2.2.26323.msi,       https://github.com/winfsp/winfsp
   bundled unmodified and installed  The FLOSS exception covers use by free /
-  only when the user mounts         open-source programs. If DFIR Suite is ever
+  only when the user mounts         open-source programs. If Hexume is ever
                                     distributed under a non-FLOSS license, a
                                     commercial WinFsp license is required.
 

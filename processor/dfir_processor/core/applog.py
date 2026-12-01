@@ -1,10 +1,10 @@
 """Application log: a rotating file for troubleshooting.
 
-    %LOCALAPPDATA%/DFIR-Suite/DFIR Processor/logs/<name>.log   (5 MB x 5 files)
+    %LOCALAPPDATA%/Hexume/logs/<name>.log   (5 MB x 5 files)
 
-Normal logging records what the Processor does (evidence opened, modules run,
+Normal logging records what Hexume does (evidence opened, modules run,
 errors with full tracebacks). Detailed logging (Settings, or --debug) adds
-debug messages from the Processor and from dissect. Everything written to a
+debug messages from Hexume and from dissect. Everything written to a
 case's own logs/processor.log is copied here too.
 """
 
@@ -26,14 +26,14 @@ _file: Path | None = None
 
 def log_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / "DFIR-Suite" / "DFIR Processor" / "logs"
+    return Path(base) / "Hexume" / "logs"
 
 
 def log_file() -> Path | None:
     return _file
 
 
-def setup(name: str = "dfir-processor", debug: bool = False) -> Path | None:
+def setup(name: str = "hexume", debug: bool = False) -> Path | None:
     """Start file logging (once per process). Returns the log file, or None if it cannot be written."""
     global _handler, _file
     # Only the parent "dissect" logger is configured here: dissect installs a TRACE-capable logger class when
@@ -56,7 +56,7 @@ def setup(name: str = "dfir-processor", debug: bool = False) -> Path | None:
     set_debug(debug)
     from .. import __version__
     logging.getLogger("dfir").info(
-        "---- DFIR Processor %s (%s) | Python %s | %s | %s | detailed logging %s | args %s",
+        "---- Hexume %s (%s) | Python %s | %s | %s | detailed logging %s | args %s",
         __version__, "exe" if getattr(sys, "frozen", False) else "source", platform.python_version(),
         platform.platform(), platform.node(), "on" if debug else "off", sys.argv[1:])
     return _file

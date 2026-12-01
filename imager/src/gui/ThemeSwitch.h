@@ -9,7 +9,7 @@ namespace dfir {
 // Dark / light switch with the moon and sun drawn inside the track. Checked = dark.
 // The knob sits over the moon (left) in dark mode and over the sun (right) in light mode;
 // the active icon is drawn on the knob, the other one faintly on the track.
-// Same look as the DFIR Processor's ThemeSwitch.
+// Same look as Hexume's ThemeSwitch.
 class ThemeSwitch : public QAbstractButton {
     Q_OBJECT
     Q_PROPERTY(qreal knob READ knob WRITE setKnob)
