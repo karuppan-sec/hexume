@@ -65,11 +65,15 @@ class VerifyError(Exception):
     pass
 
 
+STORED = "Stored in the image"       # hashes the acquiring tool wrote into the image itself
+OLD_SOURCES = {"Stored in the E01": STORED}      # names used by 0.3.0, in saved results
+
+
 # =============================================================================== data
 @dataclass
 class Reference:
     """A hash recorded somewhere else, to compare against."""
-    source: str             # e.g. "Stored in the E01", "Imager record (.case.json)"
+    source: str             # e.g. "Stored in the image", "Imager record (.case.json)"
     algo: str
     value: str
 
@@ -271,7 +275,7 @@ def _ewf_stored_hashes(ewf, n: int) -> list[Reference]:
                         found.setdefault(algo, _hex(m.group(1)))
         if found:
             break
-    return [Reference("Stored in the E01", a, v) for a, v in found.items() if v]
+    return [Reference(STORED, a, v) for a, v in found.items() if v]
 
 
 HEADER_KEYS = {"c": "case_number", "n": "evidence_number", "a": "description", "e": "examiner", "t": "notes",
@@ -440,8 +444,19 @@ def _raw_parts(path: Path) -> list[Path]:
     return parts or [path]
 
 
-def _gib(n: int) -> str:
-    return f"{n / 1024 ** 3:.1f} GiB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.1f} MiB"
+def size_text(n: int) -> str:
+    """One way of writing sizes everywhere: decimal units first (as on the drive's label), binary in brackets
+    (as Windows Explorer counts), e.g. "16.0 GB (14.9 GiB)"."""
+    if n < 1000:
+        return f"{n} bytes"
+    dec = next(f"{n / d:.1f} {u}" for u, d in (("TB", 1000 ** 4), ("GB", 1000 ** 3), ("MB", 1000 ** 2), ("KB", 1000))
+               if n >= d)
+    binary = next(f"{n / d:.1f} {u}" for u, d in (("TiB", 1024 ** 4), ("GiB", 1024 ** 3), ("MiB", 1024 ** 2),
+                                                  ("KiB", 1024), ("bytes", 1)) if n >= d)
+    return f"{dec} ({binary})"
+
+
+_gib = size_text
 
 
 def inspect(path: Path) -> Inspection:
@@ -712,6 +727,8 @@ def record(case, res: VerifyResult) -> int:
 def _load(row) -> VerifyResult:
     data = json.loads(row[0])
     known = {k: v for k, v in data.items() if k in VerifyResult.__dataclass_fields__}
+    for c in known.get("checks") or []:
+        c["source"] = OLD_SOURCES.get(c.get("source"), c.get("source"))
     return VerifyResult(**known)
 
 

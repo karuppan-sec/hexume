@@ -11,6 +11,7 @@ from .evidence import EvidenceSource
 from .extract import Extractor
 from .eztools import MODULES_BY_KEY, Runner, ToolSet
 from .importer import import_module_output
+from . import timeindex
 
 
 @dataclass
@@ -78,5 +79,26 @@ class ProcessingRun:
             self.case.job_finished(job, ev.status, ev.message)
             results[m.key] = ev
             self.on_module(ev)
+        # 3. Index every time in the artifact tables, and find tagged rows again (their row numbers changed).
+        self.after_processing()
         self.on_progress("Processing finished", len(self.modules), len(self.modules))
         return results
+
+    def after_processing(self) -> None:
+        n = len(self.modules)
+        try:
+            stats = timeindex.build(self.case.root, progress=lambda m, d, t: self.on_progress(m, n, n),
+                                    cancel=self.cancel)
+            if stats:
+                self.case.log(f"Time index built: {stats['times']:,} times from {stats['sources']} columns, "
+                              f"{stats['seconds']} s")
+        except Exception as e:                  # the index is a cache: the app rebuilds it later
+            self.case.log(f"Time index could not be built: {e}")
+        if (self.case.root / "examiner.db").exists():
+            try:
+                st = self.case.examiner.relink(self.case.db_path)
+                if st["moved"] or st["missing"] or st["found_again"]:
+                    self.case.log(f"Tagged items checked after processing: {st['moved']} moved, "
+                                  f"{st['found_again']} found again, {st['missing']} no longer found")
+            except Exception as e:
+                self.case.log(f"Tagged items could not be checked: {e}")

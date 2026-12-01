@@ -140,6 +140,14 @@ QMainWindow, QDialog {{ background: {CONTENT}; }}
 #statValue {{ font-family: "{disp}"; font-size: 20pt; font-weight: 600; }}
 #statLabel {{ color: {SECONDARY}; font-size: 9pt; }}
 #heroTitle {{ font-family: "{disp}"; font-size: 30pt; font-weight: 600; }}
+/* Evidence summary (guided intake, step 1) */
+#evidenceName {{ font-family: "{disp}"; font-size: 15pt; font-weight: 600; }}
+#statSub {{ color: {SECONDARY}; font-size: 10pt; }}
+#fieldLabel {{ color: {SECONDARY}; }}
+#fieldGroup {{ color: {TERTIARY}; font-size: 8.5pt; font-weight: 600; letter-spacing: 0.6px; }}
+#card QLabel#segChip {{ background: {CONTROL}; border: 1px solid {SEPARATOR}; border-radius: 7px;
+    padding: 4px 10px; }}
+#card QLabel#segChip[bad="true"] {{ background: {ERROR_BG}; border: 1px solid {ERROR_BORDER}; color: {DANGER_TEXT}; }}
 
 /* Cards */
 #card {{ background: {CARD}; border: 1px solid {SEPARATOR}; border-radius: 12px; }}

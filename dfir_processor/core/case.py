@@ -3,6 +3,8 @@
     <case>/
       case.json          case + evidence metadata (from the Imager's .case.json if present)
       case.db            SQLite: extracted files, artifact tables, YARA hits, job log
+      examiner.db        the examiner's own work: tags, notes, activity log (never touched by processing)
+      index/             rebuildable caches, e.g. the time index (safe to delete)
       extracted/         artifact files copied out of the image (original hierarchy kept)
       ez_output/<tool>/  CSV output of Eric Zimmerman's tools
       logs/              tool stdout/stderr and the processor log
@@ -22,6 +24,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import APP_NAME, __version__
+from .dbschema import upgrade
+
+# Version of case.db's layout. Raise it with a step in MIGRATIONS whenever the layout changes; cases made by
+# older versions are upgraded when opened, and older versions refuse cases they cannot read.
+SCHEMA_VERSION = 2
+MIGRATIONS = {
+    2: "CREATE INDEX IF NOT EXISTS extracted_files_path ON extracted_files(image_path);",
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -62,6 +72,7 @@ CREATE TABLE IF NOT EXISTS yara_hits (
     image_path TEXT, size INTEGER, sha256 TEXT, mtime TEXT,
     matched_strings TEXT, scanned TEXT
 );
+CREATE INDEX IF NOT EXISTS extracted_files_path ON extracted_files(image_path);
 """
 
 
@@ -123,9 +134,11 @@ class Case:
         self.extracted = self.root / "extracted"
         self.ez_output = self.root / "ez_output"
         self.logs = self.root / "logs"
+        self.index_dir = self.root / "index"
         self.db_path = self.root / "case.db"
         self._lock = threading.RLock()
         self._db: sqlite3.Connection | None = None
+        self._examiner = None
         self.info = CaseInfo()
 
     # ------------------------------------------------------------------ setup
@@ -149,6 +162,7 @@ class Case:
         data = json.loads((case.root / "case.json").read_text(encoding="utf-8"))
         known = {k: v for k, v in data.items() if k in CaseInfo.__dataclass_fields__}
         case.info = CaseInfo(**known)
+        case.db                 # upgrade an older case now, or refuse one from a newer Hexume, before anything reads it
         return case
 
     def save_info(self) -> None:
@@ -159,14 +173,33 @@ class Case:
     def db(self) -> sqlite3.Connection:
         with self._lock:
             if self._db is None:
-                self._db = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
-                self._db.execute("PRAGMA journal_mode=WAL")
-                self._db.execute("PRAGMA synchronous=NORMAL")
-                self._db.executescript(SCHEMA)
+                db = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None, timeout=30)
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    db.execute("PRAGMA synchronous=NORMAL")
+                    found = upgrade(db, "case", SCHEMA, SCHEMA_VERSION, MIGRATIONS)
+                except Exception:
+                    db.close()
+                    raise
+                self._db = db
+                if 0 < found < SCHEMA_VERSION:
+                    self.log(f"Case format upgraded from {found} to {SCHEMA_VERSION}")
             return self._db
+
+    @property
+    def examiner(self):
+        """The examiner's own work (tags, notes, activity log) in examiner.db, opened on first use."""
+        with self._lock:
+            if self._examiner is None:
+                from .examiner import ExaminerDB
+                self._examiner = ExaminerDB(self.root / "examiner.db")
+            return self._examiner
 
     def close(self) -> None:
         with self._lock:
+            if self._examiner is not None:
+                self._examiner.close(backup=True)
+                self._examiner = None
             if self._db is not None:
                 self._db.close()
                 self._db = None

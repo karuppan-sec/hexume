@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QListWidg
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
+from ..core import timeindex
 from ..core.case import Case
 from ..core.evidence import open_evidence
 from . import theme
@@ -208,6 +209,7 @@ class MainWindow(QMainWindow):
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if case else Qt.NoItemFlags)
         self.close_btn.setVisible(bool(case))
         self._show_integrity()
+        self._ensure_time_index()
         if case:
             i = case.info
             self.case_caption.setText(" · ".join(x for x in (i.case_number, i.evidence_number) if x) or case.root.name)
@@ -222,6 +224,35 @@ class MainWindow(QMainWindow):
             self.nav.clearSelection()
             self.welcome.refresh()
             self.stack.setCurrentWidget(self.welcome)
+
+    # -- time index -----------------------------------------------------------
+    def _ensure_time_index(self):
+        """Build the time index in the background when an opened case has none or an outdated one (cases from
+        before 0.4, or an index file that was deleted). Processing rebuilds it itself at the end of a run."""
+        cancel = getattr(self, "_index_cancel", None)
+        if cancel:
+            cancel.set()                              # the previous case's build, if any
+        case = self.state.case
+        if not case or self.state.processing is not None:
+            return
+        root = case.root
+        if not (root / "case.db").exists() or not timeindex.needs_build(root):
+            return
+        import threading
+        self._index_cancel = threading.Event()
+        cancel = self._index_cancel
+        task = Task(lambda _t: timeindex.build(root, cancel=cancel, wait=False), self)
+
+        def done(stats):
+            if stats and self.state.case is case:
+                case.log(f"Time index built: {stats['times']:,} times from {stats['sources']} columns, "
+                         f"{stats['seconds']} s")
+                self.state.timeIndexChanged.emit()
+
+        task.succeeded.connect(done)
+        task.failed.connect(lambda err: case.log(f"Time index could not be built: {err}"))
+        self._index_task = task
+        task.start()
 
     # -- case lifecycle -----------------------------------------------------
     def new_case(self):

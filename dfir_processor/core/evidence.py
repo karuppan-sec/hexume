@@ -30,18 +30,12 @@ class EvidenceError(Exception):
     """Evidence could not be opened; the message is meant for the user."""
 
 
-def ewf_segments(first: Path) -> list[Path]:
-    """All segments of an E01/L01/s01 image, in order, checked.
-
-    dissect globs '<name>.[E-Z]??', which on Windows (case-insensitive) also
-    matches files such as '<name>.log' next to the image and then fails on
-    them. Here only files with an EWF signature count, and they are ordered by
-    the segment number stored in each header, so gaps and duplicates are found.
-    Returns [] when `first` is not an EWF1 first segment.
-    """
+def scan_ewf_segments(first: Path) -> dict[int, Path]:
+    """The EWF segment files next to ``first``, by the segment number stored in each header (not checked
+    for gaps). See ewf_segments()."""
     first = Path(first)
     if not re.fullmatch(r"\.[EeLs]01", first.suffix):
-        return []
+        return {}
     found: dict[int, Path] = {}
     prefix = first.stem.lower() + "."
     for p in first.parent.iterdir():
@@ -60,6 +54,22 @@ def ewf_segments(first: Path) -> list[Path]:
         if number in found:
             raise EvidenceError(f"Two files claim to be segment {number}: {found[number].name} and {p.name}")
         found[number] = p
+    return found
+
+
+def ewf_segments(first: Path) -> list[Path]:
+    """All segments of an E01/L01/s01 image, in order, checked.
+
+    dissect globs '<name>.[E-Z]??', which on Windows (case-insensitive) also
+    matches files such as '<name>.log' next to the image and then fails on
+    them. Here only files with an EWF signature count, and they are ordered by
+    the segment number stored in each header, so gaps and duplicates are found.
+    Returns [] when `first` is not an EWF1 first segment.
+    """
+    first = Path(first)
+    if not re.fullmatch(r"\.[EeLs]01", first.suffix):
+        return []
+    found = scan_ewf_segments(first)
     if not found:
         raise EvidenceError(f"{first.name} is not an EWF (E01) file - it has no EWF signature")
     numbers = sorted(found)

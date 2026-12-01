@@ -553,7 +553,8 @@ class ArtifactsPage(QWidget):
         self.search.clear()
         self.search.blockSignals(False)
         self.finder.term = ""
-        self.model.set_table(e["table_name"], e["columns"], (v["column"], v["value"]) if v else None)
+        self.model.set_table(e["table_name"], e["columns"], (v["column"], v["value"]) if v else None,
+                             rows=None if v else e.get("row_count"))
         self.title.setText(v["title"] if v else e["title"])
         self._update_count()
         self.export.setEnabled(True)
@@ -588,7 +589,9 @@ class ArtifactsPage(QWidget):
         if self.model.filter_text:                   # same table already open with a search: show every row again
             self.search.clear()
             self._apply_search()
-        row = self.state.case.execute(f'SELECT COUNT(*) FROM "{table}" WHERE rowid < ?', (rowid,)).fetchone()[0]
+        row = self.model.row_of(rowid)
+        if row is None:
+            return True
         idx = self.model.index(row, 0)
         self.table.setCurrentIndex(idx)
         self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
@@ -634,11 +637,9 @@ class ArtifactsPage(QWidget):
             return
         sql, params = self.model.select_sql()
         cols = list(self.model.columns)
-        db = self.state.case.db_path
+        conn = self.model.open_reader()
 
         def work(task):
-            import sqlite3
-            conn = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
             n = 0
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f)

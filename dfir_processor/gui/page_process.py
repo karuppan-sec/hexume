@@ -385,6 +385,7 @@ class ProcessPage(QWidget):
         self.state.set_busy(False)
         self.state.processing = None          # dataChanged below refreshes every page once
         self.state.dataChanged.emit()
+        self.state.timeIndexChanged.emit()
         self.state.processingChanged.emit()
         self.refresh()
         if error:                              # keep the reason visible under the summary

@@ -19,6 +19,7 @@ class AppState(QObject):
     processingChanged = Signal()  # a processing run started, moved on or finished
     themeChanged = Signal()      # light / dark switched: pages re-render the colours they paint
     verificationChanged = Signal()   # the evidence was verified (or a check was stopped)
+    timeIndexChanged = Signal()      # the time index (index/timeline.db) was built or rebuilt
 
     def __init__(self):
         super().__init__()

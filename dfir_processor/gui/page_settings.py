@@ -64,7 +64,7 @@ class SettingsPage(QWidget):
 
         ver = Card("Evidence verification")
         ver.add(label("Verifying re-reads the whole evidence once and compares its hashes with those recorded at "
-                      "acquisition (stored in the E01, the Imager record, or files next to the image).", "secondary",
+                      "acquisition (stored in the image, the Imager record, or files next to the image).", "secondary",
                       wrap=True))
         self.sha256_toggle = Toggle(state.verify_sha256)
         ver.add(hbox(label("Also compute SHA-256"), None, self.sha256_toggle))

@@ -90,6 +90,31 @@ def run(report_path: str, evidence: str | None = None, ez_folder: str | None = N
             raise RuntimeError(f"extracted {n} files (expected 3), imported {rows} rows (expected 1)")
         return f"users={[u for u, _ in src.users()]}, extracted {n} files, imported {rows} row"
 
+    def foundation():
+        from .core import timeindex
+        from .core.case import Case, CaseInfo
+        from .core.examiner import ItemRef
+        from .core.importer import import_csv
+        case = Case.create(root / "case2", CaseInfo(case_number="SELFTEST"))
+        out = case.ez_output / "prefetch"
+        out.mkdir(parents=True)
+        (out / "PECmd_Output_Timeline.csv").write_text(
+            "RunTime,ExecutableName\n2024-03-01 10:00:00.1234567,A.EXE\n2024-03-02 11:00:00,B.EXE\n",
+            encoding="utf-8")
+        table, _rows = import_csv(case, "prefetch", out / "PECmd_Output_Timeline.csv")
+        st = timeindex.build(case.root)
+        idx = timeindex.TimeIndex(case.root)
+        n = idx.count(None, None)
+        idx.close()
+        ex = case.examiner
+        ex.tag([ItemRef("row", table, 1, ["RunTime", "ExecutableName"], ["2024-03-01 10:00:00.1234567", "A.EXE"])],
+               ex.tags()[0]["id"], examiner="selftest")
+        tagged = len(ex.items())
+        case.close()
+        if n != 2 or tagged != 1 or not (case.root / "examiner.db.bak").exists():
+            raise RuntimeError(f"time index has {n} times (expected 2), {tagged} tagged items (expected 1)")
+        return f"time index {st['times']} times in {st['seconds']} s; tag, examiner.db and its copy ok"
+
     def eztools():
         from .core.eztools import ToolSet
         folder = ez_folder
@@ -142,6 +167,7 @@ def run(report_path: str, evidence: str | None = None, ez_folder: str | None = N
     _step(report, "dissect plugins", dissect_plugins)
     _step(report, "yara-x", yara)
     _step(report, "case + extraction + import", pipeline)
+    _step(report, "time index + examiner file", foundation)
     _step(report, "EZ tools", eztools)
     _step(report, "mount driver", mount_driver)
     _step(report, "virtual machine", virtual_machine)

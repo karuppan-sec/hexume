@@ -1,7 +1,7 @@
 """Guided intake: a new case in five steps, one screen each, with big choices and Back / Next.
 
     1 Evidence      what is being examined; segments, size, the notes stored in the image
-    2 Case details  filled in from the Imager record or the E01's own notes; creates the case
+    2 Case details  filled in from the Imager record or the notes stored in the image; creates the case
     3 Verify        re-read the evidence and compare its hashes (or skip, verify later)
     4 Process       Quick triage / Full / Custom / Not now
     5 Review        progress, then where to go next
@@ -26,6 +26,7 @@ from ..core import verify
 from ..core.case import Case, CaseInfo
 from ..core.eztools import MODULES
 from . import theme
+from .evidence_card import EvidenceCard
 from .verify_ui import VerifyPanel, estimate, fmt_size, integrity, tone_color, tone_mark
 from .widgets import GLYPHS, Card, label, link
 from .workers import Task
@@ -306,20 +307,9 @@ class IntakePage(QWidget):
         self.t_zip.clicked.connect(lambda: self._pick("zip"))
         self.t_folder.clicked.connect(lambda: self._pick("folder"))
 
-        self.found = Card(spacing=6)
-        self.found_title = label("", "sectionTitle")
-        self.found_title.setTextFormat(Qt.RichText)
-        self.change_btn = QPushButton("Change…")
-        self.change_btn.setObjectName("link")
-        top = QHBoxLayout()
-        top.addWidget(self.found_title, 1)
-        top.addWidget(self.change_btn, 0, Qt.AlignTop)
-        self.found.add(top)
-        self.found_body = label("", "secondary", wrap=True)
-        self.found_body.setTextFormat(Qt.RichText)
-        self.found.add(self.found_body)
+        self.found = EvidenceCard()
         self.found.setVisible(False)
-        self.change_btn.clicked.connect(lambda: self._pick(self._kind_tile()))
+        self.found.changeRequested.connect(lambda: self._pick(self._kind_tile()))
         lay.addWidget(self.found)
         self.drop_hint = label("Or drop the first segment (.E01), an image, a .zip or a folder onto this window.",
                                "tertiary")
@@ -359,8 +349,7 @@ class IntakePage(QWidget):
         self.evidence = path
         self.ins = None
         self.found.setVisible(True)
-        self.found_title.setText(escape(path.name))
-        self.found_body.setText("Looking at the evidence…")
+        self.found.show_loading(path)
         self._update_nav()
         task = Task(lambda _t: verify.inspect(path), self)
         self._inspect_task = task
@@ -375,9 +364,7 @@ class IntakePage(QWidget):
             if self._inspect_task is task:
                 self._inspect_task = None
                 self.ins = None
-                self.found_title.setText(f"<span style='color:{theme.DANGER_TEXT}'>✕</span>&nbsp; "
-                                         f"{escape(path.name)}")
-                self.found_body.setText(f"<span style='color:{theme.DANGER_TEXT}'>{escape(err)}</span>")
+                self.found.show_error(path, err)
                 self._update_nav()
 
         task.succeeded.connect(ok)
@@ -385,38 +372,8 @@ class IntakePage(QWidget):
         task.start()
 
     def _show_found(self):
-        ins, path = self.ins, self.evidence
         self._sync_tiles()
-        ok = not ins.problems
-        mark = (f"<span style='color:{theme.SUCCESS_TEXT}'>✓</span>" if ok
-                else f"<span style='color:{theme.DANGER_TEXT}'>✕</span>")
-        self.found_title.setText(f"{mark}&nbsp; {escape(path.name)}"
-                                 f"<span style='color:{theme.SECONDARY}; font-weight:400'> · {escape(ins.format)}</span>")
-        lines = []
-        n = ins.notes
-        if n:
-            bits = [f"case {escape(n['case_number'])}" if n.get("case_number") else "",
-                    f"evidence {escape(n['evidence_number'])}" if n.get("evidence_number") else "",
-                    f"examiner {escape(n['examiner'])}" if n.get("examiner") else "",
-                    f"acquired {escape(n['acquired'])}" if n.get("acquired") else ""]
-            lines.append("Inside the image: " + ", ".join(b for b in bits if b))
-        stored = sorted({verify.LABEL[r.algo] for r in ins.references if r.source == "Stored in the E01"},
-                        key=lambda a: verify.ALGOS.index(a.lower().replace("-", "")))
-        if stored:
-            lines.append(" and ".join(stored) + " stored in the image")
-        if ins.record:
-            intact = {True: " (unchanged since acquisition)", False: " (changed since acquisition!)"}.get(
-                ins.record_intact, "")
-            lines.append(f"Hexume Imager record found: {escape(Path(ins.record).name)}{intact}")
-        if ins.manifest_entries:
-            lines.append(f"Collection manifest: {ins.manifest_entries:,} files with hashes")
-        if ins.kind == "ewf" and len(ins.files) > 1:
-            lines.append("Segments: " + ", ".join(escape(Path(f).suffix.lstrip('.')) for f in ins.files))
-        if not ins.verifiable and ins.kind != "folder":
-            lines.append("No acquisition hash found: verifying will record a baseline.")
-        for p in ins.problems:
-            lines.append(f"<span style='color:{theme.DANGER_TEXT}'>{escape(p)}</span>")
-        self.found_body.setText("<br>".join(lines))
+        self.found.show_inspection(self.evidence, self.ins)
         self._prefill()
         self._update_nav()
 
@@ -486,7 +443,7 @@ class IntakePage(QWidget):
             self.folder.setText(str(Path(d)))
 
     def _prefill(self):
-        """Case details from the Imager record, else from the notes stored in the E01."""
+        """Case details from the Imager record, else from the notes stored in the image."""
         p, ins = self.evidence, self.ins
         info, src = None, ""
         if ins and ins.record:
@@ -500,7 +457,7 @@ class IntakePage(QWidget):
             info = CaseInfo(case_number=n.get("case_number", ""), evidence_number=n.get("evidence_number", ""),
                             investigator=n.get("examiner", ""), description=n.get("description", ""),
                             notes=n.get("notes", ""), image_path=str(p))
-            src = "Filled in from the notes stored in the E01. Check and complete them."
+            src = "Filled in from the notes stored in the image. Check and complete them."
         self.info = info or CaseInfo(image_path=str(p))
         for w, v in ((self.case_no, self.info.case_number), (self.evidence_no, self.info.evidence_number),
                      (self.investigator, self.info.investigator), (self.entity, self.info.entity),
@@ -872,8 +829,8 @@ class IntakePage(QWidget):
         for t in self.findChildren(Tile):
             t.recolor()
         self.bar.update()
-        if self.step == 0 and self.ins:
-            self._show_found()
+        if self.step == 0:
+            self.found.refresh()
         if self.step == 3:
             self._fill_process()
         if self.step == 4:

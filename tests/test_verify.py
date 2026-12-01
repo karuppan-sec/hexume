@@ -104,7 +104,7 @@ class E01(unittest.TestCase):
         r = verify.verify(p)
         self.assertEqual(r.status, "mismatch")
         self.assertEqual([c["algo"] for c in r.mismatches], ["md5"])
-        self.assertIn("MD5 differs from Stored in the E01", r.summary())
+        self.assertIn("MD5 differs from Stored in the image", r.summary())
 
     def test_damaged_chunks_are_located(self):
         for corrupt, expect_reason in ((3, "checksum"), (4, "decompress")):      # raw chunk, compressed chunk

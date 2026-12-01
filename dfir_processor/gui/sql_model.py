@@ -1,5 +1,12 @@
-"""Lazy table model over a case.db table: pages rows in on demand, filters and
-sorts in SQL, so million-row EvtxECmd / $MFT tables stay responsive."""
+"""Lazy table model over a case.db table: pages rows in on demand, filters and sorts in SQL, so tables with
+millions of rows (event logs, $MFT, USN journal) stay responsive.
+
+Any row can be reached in constant time, wherever the scrollbar is dragged:
+* plain view (no search, no sort): row n is rowid n + 1, because imported tables are numbered 1..N without gaps;
+* searched, sorted or filtered view: the matching row numbers are put in order once, into a numbered temporary
+  list on this connection, and each page is read through it. Sorting costs one sort, not one per page, and
+  ``OFFSET`` (which reads and throws away every row before the page) is never used.
+"""
 
 from __future__ import annotations
 
@@ -15,23 +22,35 @@ def q(ident: str) -> str:
 
 class SqliteTableModel(QAbstractTableModel):
     PAGE = 500
+    MAX_PAGES = 40                       # page cache: 20,000 rows at most
 
     def __init__(self, db_path: Path, parent=None):
         super().__init__(parent)
-        self.conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, check_same_thread=False)
+        self.db_path = Path(db_path)
+        self.conn = sqlite3.connect(f"file:{self.db_path.as_posix()}?mode=ro", uri=True, check_same_thread=False)
+        self.conn.execute("PRAGMA temp_store = FILE")
         self.table = ""
         self.columns: list[str] = []
         self.filter_text = ""
         self.base_filter: tuple[str, str] | None = None     # (column, value): one view, e.g. one event log
+        self.time_range: tuple[int | None, int | None] | None = None   # microseconds UTC, from the time index
+        self.time_applies = False        # the current table has times in the index (else the range is ignored)
         self.sort_col = -1
         self.sort_desc = False
         self.total = 0
+        self.direct = False              # plain view: row n is rowid n + 1
+        self._rows_hint: int | None = None
         self._pages: dict[int, list[tuple]] = {}
+        self._tl = False                 # time index attached as "tl"
 
-    def set_table(self, table: str, columns: list[str], base_filter: tuple[str, str] | None = None) -> None:
+    # -- configuration ------------------------------------------------------------------
+    def set_table(self, table: str, columns: list[str], base_filter: tuple[str, str] | None = None,
+                  rows: int | None = None) -> None:
+        """rows: the table's row count when known (artifact_tables.row_count) - saves counting a big table."""
         self.beginResetModel()
         self.table, self.columns = table, columns
         self.base_filter = base_filter if base_filter and base_filter[0] in columns else None
+        self._rows_hint = rows
         self.filter_text = ""
         self.sort_col, self.sort_desc = -1, False
         self._reload()
@@ -43,13 +62,52 @@ class SqliteTableModel(QAbstractTableModel):
         self._reload()
         self.endResetModel()
 
+    def set_time_range(self, rng: tuple[int | None, int | None] | None) -> bool:
+        """Show only rows with a time inside rng (start, end in microseconds UTC; None = open end).
+        False when the time index is not available."""
+        if rng is not None and not self._attach_timeline():
+            return False
+        self.beginResetModel()
+        self.time_range = rng if rng and (rng[0] is not None or rng[1] is not None) else None
+        self._reload()
+        self.endResetModel()
+        return True
+
     def clear(self) -> None:
         self.beginResetModel()
         self.table, self.columns, self.total = "", [], 0
         self._pages.clear()
         self.endResetModel()
 
+    def _attach_timeline(self) -> bool:
+        if self._tl:
+            return True
+        p = self.db_path.parent / "index" / "timeline.db"
+        if not p.exists():
+            return False
+        try:
+            self.conn.execute("ATTACH DATABASE ? AS tl", (f"file:{p.as_posix()}?mode=ro",))
+            self.conn.execute("SELECT 1 FROM tl.timeline LIMIT 1").fetchall()
+        except sqlite3.Error:
+            return False
+        self._tl = True
+        return True
+
+    def open_reader(self) -> sqlite3.Connection:
+        """A new read-only connection that can run select_sql() (for exports in a worker thread)."""
+        conn = sqlite3.connect(f"file:{self.db_path.as_posix()}?mode=ro", uri=True, check_same_thread=False)
+        if self._tl:
+            p = self.db_path.parent / "index" / "timeline.db"
+            conn.execute("ATTACH DATABASE ? AS tl", (f"file:{p.as_posix()}?mode=ro",))
+        return conn
+
     # -- SQL ---------------------------------------------------------------
+    def _src_ids(self) -> list[int]:
+        if not self._tl:
+            return []
+        return [r[0] for r in self.conn.execute("SELECT id FROM tl.timeline_sources WHERE table_name = ?",
+                                                (self.table,))]
+
     def _where(self) -> tuple[str, list]:
         conds, params = [], []
         if self.base_filter:
@@ -59,11 +117,30 @@ class SqliteTableModel(QAbstractTableModel):
                 params.append(val)
             else:
                 conds.append(f"({q(col)} IS NULL OR {q(col)} = '')")
+        self.time_applies = False
+        if self.time_range and self._tl:
+            srcs = self._src_ids()
+            if srcs:
+                self.time_applies = True
+                start, end = self.time_range
+                tc = [f"src IN ({','.join(str(int(s)) for s in srcs)})"]
+                if start is not None:
+                    tc.append("ts >= ?")
+                    params.append(int(start))
+                if end is not None:
+                    tc.append("ts <= ?")
+                    params.append(int(end))
+                conds.append(f"rowid IN (SELECT rid FROM tl.timeline WHERE {' AND '.join(tc)})")
         if self.filter_text and self.columns:
             n = len(params) + 1
             conds.append("(" + " OR ".join(f"{q(c)} LIKE ?{n}" for c in self.columns) + ")")
             params.append(f"%{self.filter_text}%")
         return (" WHERE " + " AND ".join(conds), params) if conds else ("", [])
+
+    def _order(self) -> str:
+        if 0 <= self.sort_col < len(self.columns):
+            return f" ORDER BY {q(self.columns[self.sort_col])} {'DESC' if self.sort_desc else 'ASC'}, rowid"
+        return " ORDER BY rowid"
 
     def matches(self, value) -> bool:
         """True when a cell contains the search text (same rule as SQL LIKE: case-insensitive)."""
@@ -71,34 +148,73 @@ class SqliteTableModel(QAbstractTableModel):
 
     def _reload(self) -> None:
         self._pages.clear()
+        self.direct = False
+        self.conn.execute("DROP TABLE IF EXISTS temp._view")
         if not self.table:
             self.total = 0
             return
         where, params = self._where()
-        self.total = self.conn.execute(f"SELECT COUNT(*) FROM {q(self.table)}{where}", params).fetchone()[0]
+        if not where and self.sort_col < 0:
+            # two queries: SQLite answers MIN or MAX of rowid from the b-tree edge, but MIN and MAX together scan
+            lo = self.conn.execute(f"SELECT MIN(rowid) FROM {q(self.table)}").fetchone()[0]
+            hi = self.conn.execute(f"SELECT MAX(rowid) FROM {q(self.table)}").fetchone()[0]
+            if lo is None:
+                self.total = 0
+                return
+            n = self._rows_hint
+            if n is None or n != hi:
+                n = self.conn.execute(f"SELECT COUNT(*) FROM {q(self.table)}").fetchone()[0]
+            if lo == 1 and hi == n:                            # numbered 1..N without gaps
+                self.direct, self.total = True, n
+                return
+        self.conn.execute("CREATE TEMP TABLE _view (n INTEGER PRIMARY KEY, r INTEGER NOT NULL)")
+        self.conn.execute(f"INSERT INTO temp._view(r) SELECT rowid FROM {q(self.table)}{where}{self._order()}", params)
+        self.total = self.conn.execute("SELECT COALESCE(MAX(n), 0) FROM temp._view").fetchone()[0]
 
     def select_sql(self) -> tuple[str, list]:
+        """The whole current view as one query (column values only), e.g. for CSV export."""
         where, params = self._where()
         cols = ", ".join(q(c) for c in self.columns)
-        order = ""
-        if 0 <= self.sort_col < len(self.columns):
-            order = f" ORDER BY {q(self.columns[self.sort_col])} {'DESC' if self.sort_desc else 'ASC'}"
-        else:
-            order = " ORDER BY rowid"
-        return f"SELECT {cols} FROM {q(self.table)}{where}{order}", params
+        return f"SELECT {cols} FROM {q(self.table)}{where}{self._order()}", params
 
     def _page(self, n: int) -> list[tuple]:
         if n not in self._pages:
-            sql, params = self.select_sql()
-            self._pages[n] = self.conn.execute(f"{sql} LIMIT {self.PAGE} OFFSET {n * self.PAGE}", params).fetchall()
-            if len(self._pages) > 40:                         # bounded cache
+            a, b = n * self.PAGE, (n + 1) * self.PAGE - 1          # 0-based rows a..b
+            cols = ", ".join("t." + q(c) for c in self.columns)
+            if self.direct:
+                rows = self.conn.execute(f"SELECT t.rowid, {cols} FROM {q(self.table)} t "
+                                         "WHERE t.rowid BETWEEN ? AND ? ORDER BY t.rowid", (a + 1, b + 1)).fetchall()
+            else:
+                rows = self.conn.execute(f"SELECT t.rowid, {cols} FROM temp._view v CROSS JOIN {q(self.table)} t "
+                                         "ON t.rowid = v.r WHERE v.n BETWEEN ? AND ? ORDER BY v.n",
+                                         (a + 1, b + 1)).fetchall()
+            self._pages[n] = rows
+            if len(self._pages) > self.MAX_PAGES:                   # bounded cache
                 self._pages.pop(next(iter(self._pages)))
         return self._pages[n]
 
-    def row_values(self, row: int) -> tuple:
+    def _row(self, row: int) -> tuple:
+        if row < 0 or row >= self.total:
+            return ()
         page = self._page(row // self.PAGE)
         i = row % self.PAGE
         return page[i] if i < len(page) else ()
+
+    def row_values(self, row: int) -> tuple:
+        r = self._row(row)
+        return r[1:] if r else ()
+
+    def rowid_at(self, row: int) -> int | None:
+        """The row's rowid in its table (what tags and "Open source record" point at)."""
+        r = self._row(row)
+        return int(r[0]) if r else None
+
+    def row_of(self, rowid: int) -> int | None:
+        """Where a table row is in the current view, or None when the view does not show it."""
+        if self.direct:
+            return rowid - 1 if 1 <= rowid <= self.total else None
+        r = self.conn.execute("SELECT n FROM temp._view WHERE r = ?", (int(rowid),)).fetchone()
+        return r[0] - 1 if r else None
 
     # -- Qt model ----------------------------------------------------------
     def rowCount(self, parent=QModelIndex()):
@@ -127,5 +243,5 @@ class SqliteTableModel(QAbstractTableModel):
     def sort(self, column, order=Qt.AscendingOrder):
         self.beginResetModel()
         self.sort_col, self.sort_desc = column, order == Qt.DescendingOrder
-        self._pages.clear()
+        self._reload()
         self.endResetModel()
