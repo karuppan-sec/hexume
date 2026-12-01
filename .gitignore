@@ -1,17 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.egg-info/
 build/
 dist/
-imager/build/
-imager/dist/
-imager/third_party/
+
+# Not committed: WinFsp installer (bundled at build time) and Arsenal Image Mounter (downloaded by the user)
+third_party/
+
 *.user
 .vs/
 .vscode/
-CMakeUserPresets.json
-
-# Processor (Python)
-processor/.venv/
-__pycache__/
-*.egg-info/
-processor/third_party/
-processor/build/
-processor/dist/
