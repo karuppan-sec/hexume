@@ -208,3 +208,14 @@ removed and the image dismounted; evidence MD5 identical before and after every 
 **Not yet tested: a real Windows E01** (dissect volume/NTFS access, $MFT/$J extraction, the other EZ modules on
 genuine registry, Prefetch and event-log files).
 
+## License and warranty
+
+Copyright (C) 2026 karuppan-sec. Hexume is free software under the GNU Affero General Public License, version 3
+(AGPL-3.0-only); see [LICENSE](LICENSE). Bundled components keep their own licenses: [THIRD-PARTY-NOTICES.txt](packaging/THIRD-PARTY-NOTICES.txt).
+
+**Hexume comes with ABSOLUTELY NO WARRANTY**, to the extent permitted by law. It is provided "as is"; you use
+it at your own risk. Check its results independently before you rely on them. See sections 15 and 16 of the
+[LICENSE](LICENSE).
+
+Mounting uses WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos:
+https://github.com/winfsp/winfsp

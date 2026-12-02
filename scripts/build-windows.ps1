@@ -22,4 +22,5 @@ finally {
     # Development runs keep discovering plugins dynamically.
     Remove-Item $pluginList -Force -ErrorAction SilentlyContinue
 }
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $root "dist\hexume\LICENSE.txt")
 Write-Host "Done: $root\dist\hexume\hexume.exe"

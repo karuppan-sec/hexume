@@ -121,5 +121,12 @@ Known limits
 - Mimir's stories repeat for repeated detections; its stories on real data
   have not been fully reviewed yet.
 
+License and warranty
+  Hexume is free software under the GNU AGPL version 3, see LICENSE.txt.
+  Source code: https://github.com/karuppan-sec/hexume
+  Hexume comes with ABSOLUTELY NO WARRANTY, to the extent permitted by
+  law. It is provided "as is"; you use it at your own risk. Check its
+  results independently before you rely on them.
+
 Third-party licenses: see THIRD-PARTY-NOTICES.txt (includes AGPL-3.0 and
 WinFsp notices).
