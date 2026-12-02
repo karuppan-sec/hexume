@@ -1,4 +1,4 @@
-Hexume 0.4.0 for Windows (x64)   (formerly DFIR Processor)
+Hexume 0.4.1 for Windows (x64)   (formerly DFIR Processor)
 ==============================
 
 Run hexume.exe. Keep all files of this folder together.
