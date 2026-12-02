@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
@@ -71,7 +71,13 @@ class MainWindow(QMainWindow):
         head = QVBoxLayout()
         head.setContentsMargins(12, 0, 12, 14)
         head.setSpacing(1)
-        head.addWidget(name)
+        logo = QLabel()
+        logo.setPixmap(theme.app_icon().pixmap(QSize(32, 32), self.devicePixelRatioF()))
+        title = QHBoxLayout()
+        title.setSpacing(9)
+        title.addWidget(logo)
+        title.addWidget(name, 1)
+        head.addLayout(title)
         head.addWidget(self.case_caption)
         self.integrity_lbl = label("", "appCaption")       # evidence integrity: verified / not verified / mismatch
         self.integrity_lbl.setTextFormat(Qt.RichText)

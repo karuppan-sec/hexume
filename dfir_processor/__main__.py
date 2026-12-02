@@ -81,6 +81,11 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(SETTINGS[0])
+    if sys.platform == "win32" and not getattr(sys, "frozen", False):
+        # run from source: without its own id the taskbar shows Python's icon
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Hexume")
+    app.setWindowIcon(theme.app_icon())
     theme.apply(app)
     w = MainWindow()
     w.show()

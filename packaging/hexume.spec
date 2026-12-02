@@ -41,6 +41,7 @@ exe = EXE(
     name="hexume",
     console=False,               # GUI app; --self-test writes its report to a file
     version=os.path.join(SPECPATH, "version_info.txt"),
+    icon=os.path.join(SPECPATH, "hexume.ico"),
     upx=False,
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="hexume", upx=False)

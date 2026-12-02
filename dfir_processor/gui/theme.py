@@ -11,11 +11,21 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QApplication
 
 ASSETS = Path(__file__).parent / "assets"
+
+
+def app_icon() -> QIcon:
+    """The Hexume logo; each size is its own drawing (branding/make_branding.py)."""
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        icon.addFile(str(ASSETS / f"hexume-{size}.png"), QSize(size, size))
+    return icon
+
+
 SETTING = "ui/dark"
 
 LIGHT = dict(
