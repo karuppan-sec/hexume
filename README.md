@@ -1,4 +1,7 @@
-# Hexume
+<h1><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/hexume-wordmark-dark.svg">
+  <img src="branding/hexume-wordmark.svg" alt="Hexume" height="80">
+</picture></h1>
 
 Forensic evidence processing for Windows images and collections: a **guided intake**, **evidence verification**
 (hashes compared with those recorded at acquisition), artifact extraction parsed with Eric Zimmerman's tools,

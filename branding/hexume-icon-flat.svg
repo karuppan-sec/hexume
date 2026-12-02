@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Hexume</title>
+  <path d="M342 150 L450 42 L480 32 V352 L352 480 L342 470 Z" fill="#14294A"/>
+  <path d="M32 160 L160 32 H480 L352 160 L342 170 H42 Z" fill="#365E9C"/>
+  <path d="M32 160 H352 V480 H32 Z" fill="#234479"/>
+  <path d="M96 224 H288 V416 H96 Z" fill="#E4FAFF"/>
+  <path d="M96 224 H160 V352 L96 416 Z" fill="#4DB8F6"/>
+  <path d="M96 416 L160 352 H288 V416 Z" fill="#9CE6FF"/>
+</svg>
