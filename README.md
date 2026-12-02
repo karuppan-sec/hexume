@@ -5,7 +5,7 @@ Forensic evidence processing for Windows images and collections: a **guided inta
 **Mimir** per-user timelines and stories, YARA scanning, a one-click **read-only / no-execute mount**, and booting
 disk images as an **isolated Hyper-V VM** through Arsenal Image Mounter. Python 3.12 + PySide6.
 
-Version 0.3.0 (formerly *DFIR Processor*; its settings carry over on the first start). Releases (Windows x64,
+Version 0.4.0 (formerly *DFIR Processor*; its settings carry over on the first start). Releases (Windows x64,
 pre-release): [GitHub Releases](https://github.com/karuppan-sec/hexume/releases).
 
 Acquisition is a separate project: [Hexume Imager](https://github.com/karuppan-sec/hexume-imager). The files the
@@ -24,7 +24,7 @@ palette matches Hexume Imager's).
    warns when **no Windows installation** was found, so most modules would find nothing.
 
 1. **New case** is a guided intake, one step per screen with big choices and **Back / Next** (finished steps stay
-   clickable; **Open workspace** leaves it at any point): **Evidence** (disk image, Imager collection or folder;
+   clickable; **Open workspace** leaves it at any point): **Evidence** (disk image, triage collection .zip, used as it is, or folder;
    segments, size and the notes stored in an E01 are shown), **Case details** (filled in from the Imager's
    `.case.json` or the E01's own notes; creates the case), **Verify** (below; or skip and verify later), **Process**
    (Quick triage, Full, Custom or Not now) and **Review** (progress, then where to go next).
@@ -74,8 +74,17 @@ palette matches Hexume Imager's).
    placed by name. Each log is a view of the EvtxECmd table filtered on `Channel`, so search, sort and CSV export
    work within it. Instant search highlights matching cells (matched text in find-yellow) and the term in every
    field of the row inspector; lazy paging keeps large $MFT / event-log tables responsive. YARA matches with rule,
-   path, SHA-256 and match offsets.
-5. **Mimir** (its own page in the sidebar): pick a user and a time window, and Mimir stitches event logs,
+   path, SHA-256 and match offsets. Search and sort run in the background (with *Stop*), so the window stays
+   responsive on tables of millions of rows.
+5. **Timeline** (its own page in the sidebar): every timed record of the case in one list, oldest first, with a
+   coloured layer per kind of artifact (event logs, execution, registry, user activity, browsers, file system; the
+   $MFT layer is off by default) and a menu of which recorded times are shown. An **Activity map** above it has a
+   per-day strip (drag to select a period) and a week-by-hour grid with the busiest hour and day, in UTC or the
+   evidence's own time zone (read from the SYSTEM hive). Each row opens its source record. Reading uses the case's
+   time index, so opening and jumping stay fast on tens of millions of times.
+   A **time range** chip (whole evidence, the last 24 hours / 7 / 30 days of activity, an hour either side of the
+   selected row, or From / To) is shared by Artifacts, Timeline and Mimir.
+6. **Mimir** (its own page in the sidebar): pick a user and a time window, and Mimir stitches event logs,
    Prefetch, Amcache, ShimCache, registry (UserAssist, BAM, Run keys, services, USB), LNK files / jump lists,
    browser downloads / history and YARA hits into one timeline and a set of **stories**. Rule-based and
    explainable:
@@ -102,11 +111,11 @@ palette matches Hexume Imager's).
      accounts): drag to zoom, click a session band to focus on it. Facts are grouped (logons, execution, files,
      USB, persistence, defences, ...) next to the stories.
 
-6. **Mount**: one click presents the evidence as a drive letter with the original folder structure, through
+7. **Mount**: one click presents the evidence as a drive letter with the original folder structure, through
    [WinFsp](https://github.com/winfsp/winfsp) (its installer is bundled and runs on first use, one UAC prompt).
    The volume is read-only (writes, renames, deletes and timestamp changes are refused) and files have no
    execute permission (programs cannot be started and DLLs cannot be loaded from it).
-7. **Virtual Machine**: boots a disk image in Hyper-V. [Arsenal Image Mounter](https://arsenalrecon.com) (free CLI,
+8. **Virtual Machine**: boots a disk image in Hyper-V. [Arsenal Image Mounter](https://arsenalrecon.com) (free CLI,
    downloaded by the user) mounts the image read-only with a **write overlay**: everything the running system writes
    goes to a differencing file in `<case>/vm/`, which is kept for analysis. The VM gets the image as a pass-through
    disk, **no network adapter**, no checkpoints, generation 2 + Secure Boot for GPT disks, generation 1 otherwise.
@@ -170,7 +179,7 @@ hexume.exe --self-test report.json [--evidence image.E01]
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-Tested so far (Windows 11): 59 unit tests, including event-log views and sections, the processing status and
+Tested so far (Windows 11): 84 unit tests, including the time index and Timeline paging, event-log views and sections, the processing status and
 the Process page's per-module statuses, E01 segment discovery, and **Mimir** on a fictional case written in EZ
 tools' CSV formats (an RDP logon from an external IP, a download, its execution seen in Prefetch, Amcache, BAM and
 UserAssist, a service, Run key and scheduled task, Defender detections, a cleared Security log, account changes

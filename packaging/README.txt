@@ -1,4 +1,4 @@
-Hexume 0.3.0 for Windows (x64)   (formerly DFIR Processor)
+Hexume 0.4.0 for Windows (x64)   (formerly DFIR Processor)
 ==============================
 
 Run hexume.exe. Keep all files of this folder together.
@@ -14,7 +14,11 @@ First start
 2. Settings > Eric Zimmerman's tools > choose that folder.
 3. New case: a guided intake, one step per screen, Back / Next.
      Evidence      a disk image (E01 with all its segments, dd / raw, VMDK,
-                   VHDX), a Hexume Imager collection (.zip), or a folder.
+                   VHDX), a triage collection .zip from the Hexume
+                   Imager (used as it is, no need to unzip), or a
+                   folder. A folder inside an unzipped collection is
+                   taken as the whole collection, and the original
+                   .zip is offered when it is next to it.
                    Shows the segments, size, and the notes stored in an E01.
      Case details  filled in from the Hexume Imager's .case.json or the
                    E01's own notes; this step creates the case.
@@ -74,7 +78,16 @@ Artifacts
   storage, Accounts & policy, Other logs), plus "All event logs"; search and
   Export CSV work within the selected log. Search highlights the cells that
   contain the text and, on the right, the text in every field of the
-  selected record.
+  selected record. Search and sort run in the background, with Stop.
+
+Timeline (its own page in the sidebar)
+  Every timed record of the case in one list, with a coloured layer per
+  kind of artifact (the $MFT layer is off by default). The Activity map
+  shows activity per day (drag to select a period) and per hour of the
+  week, in UTC or the evidence's own time zone. Each row opens its
+  source record. The time range chip (whole evidence, last 24 hours /
+  7 / 30 days of activity, an hour either side of the selected row, or
+  From / To) is shared by Artifacts, Timeline and Mimir.
 
 Mimir (its own page in the sidebar)
   Choose a user and a time window: Mimir builds one timeline from event
