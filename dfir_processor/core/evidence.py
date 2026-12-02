@@ -116,6 +116,7 @@ class EvidenceInfo:
     os: str = ""
     os_version: str = ""
     hostname: str = ""
+    timezone: str = ""               # the system's Windows time zone name, e.g. "W. Europe Standard Time"
     system_drive: str = "C:"
     drives: list[str] = field(default_factory=list)
     volumes: list[dict] = field(default_factory=list)
@@ -259,6 +260,10 @@ class DirectorySource(EvidenceSource):
         self.info = EvidenceInfo(kind="folder", path=str(self.folder), system_drive=system or "C:",
                                  drives=sorted(drives))
         self.info.os = "windows" if system else "unknown"
+        if system:
+            hive = self._real(f"{system}/Windows/System32/config/SYSTEM")
+            if hive and hive.is_file():
+                self.info.timezone = system_time_zone(hive)
 
     def _real(self, path: str) -> Path | None:
         drive, rest = split_drive(path)
@@ -332,6 +337,26 @@ class DirectorySource(EvidenceSource):
         return None
 
 
+def system_time_zone(hive_file) -> str:
+    """The Windows time zone name (TimeZoneKeyName) from a SYSTEM hive (a path or an open file); "" when it
+    cannot be read. Only the hive's base file is read (a triage copy may be a little behind its logs)."""
+    try:
+        from contextlib import nullcontext
+
+        from dissect.regf import RegistryHive
+        with (open(hive_file, "rb") if isinstance(hive_file, (str, Path)) else nullcontext(hive_file)) as f:
+            hive = RegistryHive(f)
+            current = hive.open("Select").value("Current").value
+            key = hive.open("\\".join((f"ControlSet{int(current):03d}", "Control", "TimeZoneInformation")))
+            try:
+                return str(key.value("TimeZoneKeyName").value or "").replace(chr(0), "").strip()
+            except Exception:
+                return ""
+    except Exception as e:  # missing, locked or damaged hive: the time zone is simply not known
+        log.debug("Time zone not read from %s: %s", hive_file, e)
+        return ""
+
+
 # =============================================================================
 class DissectSource(EvidenceSource):
     """Forensic images through dissect.target (E01, raw, VMDK, VHDX, ...)."""
@@ -358,6 +383,11 @@ class DissectSource(EvidenceSource):
                 setattr(info, key, str(getattr(t, attr) or ""))
             except Exception as e:  # plugin may be unavailable for this OS
                 info.warnings.append(f"{attr}: {e}")
+        try:
+            tz = t.datetime.tzinfo                 # read from the SYSTEM hive; UTC when Windows has none
+            info.timezone = str(getattr(tz, "name", "") or "")
+        except Exception as e:  # not Windows, or the hive could not be read
+            log.debug("Time zone not read: %s", e)
         if info.os == "default":          # dissect's fallback when it recognises no operating system
             info.os = "none detected"
         mounts = getattr(t.fs, "mounts", {}) or {}
@@ -556,6 +586,12 @@ class ZipSource(EvidenceSource):
                                  drives=sorted(drives), os="windows" if system else "unknown")
         if self._times:
             self.info.os_version = "Hexume Imager collection"
+        if system:
+            try:
+                with self.open(f"{system}/Windows/System32/config/SYSTEM") as hive:
+                    self.info.timezone = system_time_zone(hive)
+            except (FileNotFoundError, OSError):
+                pass
 
     def _key(self, path: str) -> str:
         drive, rest = split_drive(path)

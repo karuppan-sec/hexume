@@ -20,6 +20,7 @@ from .page_mount import MountPage
 from .page_overview import OverviewPage
 from .page_process import ProcessPage
 from .page_settings import SettingsPage
+from .page_timeline import TimelinePage
 from .page_vm import VmPage
 from .page_welcome import WelcomePage
 from .page_yara import YaraPage
@@ -38,7 +39,8 @@ def show_error(parent, title: str, text: str, reason: str, trace: str = "") -> N
     box.exec()
 
 
-NAV = [("overview", "Overview"), ("process", "Process"), ("artifacts", "Artifacts"), ("mimir", "Mimir"),
+NAV = [("overview", "Overview"), ("process", "Process"), ("artifacts", "Artifacts"), ("timeline", "Timeline"),
+       ("mimir", "Mimir"),
        ("yara", "YARA"),
        ("mount", "Mount"), ("vm", "Virtual Machine"), ("settings", "Settings")]
 
@@ -105,6 +107,7 @@ class MainWindow(QMainWindow):
             "overview": OverviewPage(self.state),
             "process": ProcessPage(self.state),
             "artifacts": ArtifactsPage(self.state),
+            "timeline": TimelinePage(self.state),
             "mimir": MimirPage(self.state),
             "yara": YaraPage(self.state),
             "mount": MountPage(self.state),
@@ -130,6 +133,8 @@ class MainWindow(QMainWindow):
         self.pages["artifacts"].navigate.connect(self.go)
         self.pages["mimir"].navigate.connect(self.go)
         self.pages["mimir"].openSource.connect(self.open_source)
+        self.pages["timeline"].navigate.connect(self.go)
+        self.pages["timeline"].openSource.connect(self.open_source)
         self.close_btn.clicked.connect(self.close_case)
         self.intake.leave.connect(self._leave_intake)
         self.intake.cancelled.connect(lambda: self.stack.setCurrentWidget(self.welcome))
@@ -164,13 +169,14 @@ class MainWindow(QMainWindow):
             p["overview"].refresh()
             p["process"].refresh()
             p["artifacts"].retheme()
+            p["timeline"].retheme()
             p["mimir"].retheme()
             p["yara"].reload()
         p["settings"].retheme()
         self.update()
 
     def open_source(self, table: str, rowid: int):
-        """Mimir -> the record behind a fact: its artifact table row, or the YARA match."""
+        """Mimir / Timeline -> the record behind a fact or a time: its artifact table row, or the YARA match."""
         if table == "yara_hits":
             self.go("yara")
             return

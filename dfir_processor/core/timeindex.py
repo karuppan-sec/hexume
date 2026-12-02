@@ -15,12 +15,15 @@ and it is built under new table names and swapped in at the end, so readers alwa
 
 from __future__ import annotations
 
+import bisect
+import calendar
 import json
 import logging
 import re
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -325,6 +328,184 @@ class TimeIndex:
             params += list(after)
         return self.conn.execute(f"SELECT ts, src, rid FROM timeline{where} ORDER BY ts, src, rid LIMIT {int(limit)}",
                                  params).fetchall()
+
+
+    def latest(self, before: int | None = None) -> int | None:
+        """The newest time, ignoring times after ``before`` (e.g. now: certificate and licence expiry dates
+        lie in the future and are not activity)."""
+        if before is None:
+            return self.conn.execute("SELECT MAX(ts) FROM timeline").fetchone()[0]
+        return self.conn.execute("SELECT MAX(ts) FROM timeline WHERE ts <= ?", (int(before),)).fetchone()[0]
+
+    def bucket_rows(self) -> list[tuple[int, int, int]]:
+        """[(15-minute slot, source id, count)]: everything the activity map draws, in one small query."""
+        return self.conn.execute("SELECT b, src, n FROM timeline_buckets").fetchall()
+
+    def view(self, start: int | None, end: int | None, srcs: list[int] | None) -> "TimelineView":
+        return TimelineView(self.conn, start, end, srcs)
+
+
+class TimelineView:
+    """The times in a range, for chosen sources, as a numbered list: row n can be read without counting the rows
+    before it. The per-slot counts (timeline_buckets) say which 15-minute slot row n falls in, so a read skips at
+    most one slot's rows. Opening a view costs one small query, whatever the size of the index."""
+
+    def __init__(self, conn: sqlite3.Connection, start: int | None, end: int | None, srcs: list[int] | None):
+        self.conn, self.start, self.end = conn, start, end
+        self.srcs = None if srcs is None else sorted({int(s) for s in srcs})
+        self.slots: list[int] = []
+        self.cum: list[int] = []
+        if self.srcs == []:
+            self.total = 0
+            return
+        conds, params = [], []
+        if self.srcs is not None:
+            conds.append(f"src IN ({','.join(str(s) for s in self.srcs)})")
+        if start is not None:
+            conds.append("b >= ?")
+            params.append(start // BUCKET_US)
+        if end is not None:
+            conds.append("b <= ?")
+            params.append(end // BUCKET_US)
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        rows = conn.execute(f"SELECT b, SUM(n) FROM timeline_buckets{where} GROUP BY b ORDER BY b", params).fetchall()
+        self.slots = [r[0] for r in rows]
+        counts = [r[1] for r in rows]
+        # a range that starts or ends inside a slot: count that slot's rows exactly
+        edges = set()
+        if start is not None and self.slots and self.slots[0] == start // BUCKET_US:
+            edges.add(0)
+        if end is not None and self.slots and self.slots[-1] == end // BUCKET_US:
+            edges.add(len(self.slots) - 1)
+        for i in edges:
+            lo = max(self.slots[i] * BUCKET_US, start if start is not None else 0)
+            hi = min((self.slots[i] + 1) * BUCKET_US - 1, end if end is not None else MAX_US)
+            counts[i] = self._count(lo, hi)
+        total, self.cum = 0, []
+        for n in counts:
+            total += n
+            self.cum.append(total)
+        self.total = total
+
+    def _src_sql(self) -> str:
+        return "" if self.srcs is None else f" AND src IN ({','.join(str(s) for s in self.srcs)})"
+
+    def _count(self, lo: int, hi: int) -> int:
+        return self.conn.execute(f"SELECT COUNT(*) FROM timeline WHERE ts BETWEEN ? AND ?{self._src_sql()}",
+                                 (lo, hi)).fetchone()[0]
+
+    def rows(self, first: int, n: int) -> list[tuple[int, int, int]]:
+        """Rows first .. first + n - 1 (0-based) as (ts, src, rid)."""
+        if first < 0 or first >= self.total or n <= 0:
+            return []
+        i = bisect.bisect_right(self.cum, first)
+        skip = first - (self.cum[i - 1] if i else 0)
+        lo = self.slots[i] * BUCKET_US
+        if self.start is not None:
+            lo = max(lo, self.start)
+        sql = f"SELECT ts, src, rid FROM timeline WHERE ts >= ?{self._src_sql()}"
+        params: list = [lo]
+        if self.end is not None:
+            sql += " AND ts <= ?"
+            params.append(self.end)
+        sql += f" ORDER BY ts, src, rid LIMIT {int(n)} OFFSET {int(skip)}"
+        return self.conn.execute(sql, params).fetchall()
+
+    def position(self, ts: int) -> int:
+        """The row number of the first time at or after ``ts`` (total when there is none)."""
+        if not self.total:
+            return 0
+        b = ts // BUCKET_US
+        i = bisect.bisect_left(self.slots, b)
+        before = self.cum[i - 1] if i else 0
+        if i < len(self.slots) and self.slots[i] == b:
+            lo = self.slots[i] * BUCKET_US
+            if self.start is not None:
+                lo = max(lo, self.start)
+            if ts > lo:
+                before += self._count(lo, ts - 1)
+        return min(before, self.total)
+
+
+def parse_us(text) -> int | None:
+    """An EZ text time ('2024-03-01 10:11:12.1234567', UTC) as microseconds since 1970; None if it is not one.
+    The same rule as ts_expr(), for single values in Python."""
+    if not text:
+        return None
+    s = str(text)
+    m = _TIME.match(s)
+    if not m:
+        return None
+    y, mo, d, h, mi, sec, frac = m.groups()
+    try:
+        whole = calendar.timegm(datetime(int(y), int(mo), int(d), int(h), int(mi), int(sec)).timetuple())
+    except ValueError:                                   # 31 February, hour 25 ...
+        return None
+    us = whole * 1_000_000 + (int((frac or "")[:6].ljust(6, "0")) if frac else 0)
+    return us if MIN_US <= us <= MAX_US else None
+
+
+_TIME = re.compile(r"([12]\d{3})-([01]\d)-([0-3]\d)[ T]([0-2]\d):([0-5]\d):([0-5]\d)(?:\.(\d+))?")
+
+
+# -- what a row is about, in one line --------------------------------------------------------
+# The columns that say what a row is about, per tool, in the order they are shown. Missing or empty ones are
+# skipped; other tools fall back to the first few columns that are not times, file names of the artifact
+# itself or internal numbers.
+SUMMARY = {
+    "EvtxECmd": ("EventId", "MapDescription", "UserName", "RemoteHost", "PayloadData1", "PayloadData2"),
+    "PECmd": ("ExecutableName", "RunCount"),
+    "SrumECmd": ("ExeInfo", "UserName", "ProfileName"),
+    "RECmd": ("Description", "Url", "ValueName", "ValueData", "BatchKeyPath", "KeyPath"),
+    "JLECmd": ("AppIdDescription", "Path", "LocalPath", "TargetIDAbsolutePath", "EntryName", "Arguments"),
+    "LECmd": ("LocalPath", "TargetIDAbsolutePath", "NetworkPath", "Arguments"),
+    "SBECmd": ("AbsolutePath", "Value"),
+    "RBCmd": ("FileName", "FileSize"),
+    "MFTECmd": ("ParentPath", "FileName", "Name", "UpdateReasons", "FileSize"),
+    "AmcacheParser": ("FullPath", "Name", "ProductName", "SHA1"),
+    "AppCompatCacheParser": ("Path", "Executed"),
+    "RecentFileCacheParser": ("SourceFile",),
+    "WxTCmd": ("Executable", "DisplayText", "ContentInfo"),
+    "SQLECmd": ("URL", "Url", "Title", "url", "title"),
+}
+_NOT_SUMMARY = re.compile(r"^(source(file|filename|name|created|modified|accessed)|id|.*id$|.*number$|hash|"
+                          r"chunknumber|keywords|payload|renderinginfo|extradataoffset|hiddenrecord)$", re.I)
+
+
+def summary(tool: str, columns: list[str], values, limit: int = 4) -> str:
+    """One line saying what a row is about, e.g. 'Event 4624 · Successful logon · alice · 10.0.0.5'."""
+    row = {c: ("" if v is None else str(v).strip()) for c, v in zip(columns, values)}
+    parts: list[str] = []
+    wanted = SUMMARY.get(tool)
+    if wanted:
+        parent, name = row.get("ParentPath", ""), row.get("FileName", "")
+        for c in wanted:
+            v = row.get(c, "")
+            if not v or v in parts:
+                continue
+            if c == "ParentPath" and name:                       # $MFT: one path, not two fields
+                v = parent.rstrip("\\") + "\\" + name
+            elif c == "FileName" and parent and tool == "MFTECmd":
+                continue
+            elif c == "EventId":
+                v = f"Event {v}"
+            elif c == "RunCount":
+                v = f"run {v} time{'s' if v != '1' else ''}"
+            elif c == "FileSize":
+                v = f"{v} bytes"
+            parts.append(v)
+            if len(parts) >= limit + 2:
+                break
+    if not parts:
+        for c in columns:
+            v = row.get(c, "")
+            if not v or _NOT_SUMMARY.match(c) or (_CANDIDATE.search(c) and parse_us(v) is not None):
+                continue
+            parts.append(v)
+            if len(parts) >= limit:
+                break
+    text = " · ".join(p if len(p) <= 160 else p[:160] + "…" for p in parts)
+    return text
 
 
 def _range(start, end, srcs) -> tuple[str, list]:

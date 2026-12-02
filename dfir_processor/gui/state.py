@@ -20,6 +20,7 @@ class AppState(QObject):
     themeChanged = Signal()      # light / dark switched: pages re-render the colours they paint
     verificationChanged = Signal()   # the evidence was verified (or a check was stopped)
     timeIndexChanged = Signal()      # the time index (index/timeline.db) was built or rebuilt
+    timeRangeChanged = Signal()      # the time range shared by Artifacts, Timeline and Mimir changed
 
     def __init__(self):
         super().__init__()
@@ -29,6 +30,10 @@ class AppState(QObject):
         self.evidence_error = ""     # why the case's evidence is not open, when it is not
         self.processing: dict | None = None   # {"message", "done", "total", "fraction"} while a run is going
         self._busy = False
+        self.time_range: tuple[int | None, int | None] | None = None   # microseconds UTC; None = all times
+        self._time_index = None
+        self.caseChanged.connect(self._drop_time_index)          # connected first: runs before the pages reload
+        self.timeIndexChanged.connect(self._drop_time_index)
         self.tools = ToolSet.discover(self.ez_folder)
 
     # -- settings -------------------------------------------------------------
@@ -92,6 +97,9 @@ class AppState(QObject):
         if self.case and self.case is not case:
             self.case.close()
         self.case, self.source = case, source
+        self.time_range = None
+        if case and source and getattr(source.info, "timezone", ""):
+            case.set_meta("time_zone", source.info.timezone)  # kept, so it is known while the evidence is away
         self.evidence_error = error if case and not source else ""
         if case:
             recent = [p for p in self.recent_cases() if p != str(case.root)]
@@ -103,6 +111,44 @@ class AppState(QObject):
         if isinstance(v, str):
             v = [v]
         return [p for p in v if (Path(p) / "case.json").exists()]
+
+    # -- time ---------------------------------------------------------------------
+    def set_time_range(self, rng: tuple[int | None, int | None] | None) -> None:
+        """Show only what happened between start and end (microseconds UTC, either may be None); None = all."""
+        if rng is not None:
+            a, b = rng
+            if a is None and b is None:
+                rng = None
+            elif a is not None and b is not None and b < a:
+                rng = (b, a)
+        if rng != self.time_range:
+            self.time_range = rng
+            self.timeRangeChanged.emit()
+
+    def time_index(self):
+        """The case's time index for reading, or None while it does not exist yet."""
+        if self._time_index is None and self.case:
+            from ..core import timeindex
+            if timeindex.path(self.case.root).exists():
+                try:
+                    self._time_index = timeindex.TimeIndex(self.case.root)
+                    self._time_index.sources()                 # an index from an interrupted build: no tables
+                except Exception:
+                    self._drop_time_index()
+        return self._time_index
+
+    def _drop_time_index(self) -> None:
+        if self._time_index is not None:
+            try:
+                self._time_index.close()
+            except Exception:
+                pass
+            self._time_index = None
+
+    @property
+    def time_zone(self) -> str:
+        """The evidence's Windows time zone name, "" when not known."""
+        return self.case.get_meta("time_zone", "") if self.case else ""
 
     # -- busy ---------------------------------------------------------------------
     @property

@@ -6,14 +6,19 @@ Any row can be reached in constant time, wherever the scrollbar is dragged:
 * searched, sorted or filtered view: the matching row numbers are put in order once, into a numbered temporary
   list on this connection, and each page is read through it. Sorting costs one sort, not one per page, and
   ``OFFSET`` (which reads and throws away every row before the page) is never used.
+
+With ``run_async`` on (the Artifacts page), that one-off ordering runs in a background thread: the table shows
+as empty with ``loading`` set, ``loadingChanged`` fires, and ``ready`` fires when the rows are there. A new
+search, sort or table interrupts a running one. The window never waits on a big table.
 """
 
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 
 
 def q(ident: str) -> str:
@@ -24,11 +29,24 @@ class SqliteTableModel(QAbstractTableModel):
     PAGE = 500
     MAX_PAGES = 40                       # page cache: 20,000 rows at most
 
+    loadingChanged = Signal(bool)        # run_async: a search / sort / time range started or finished
+    ready = Signal()                     # the current view's rows are known (after every reload)
+    failed = Signal(str)                 # run_async: the view could not be built (not when interrupted)
+    _built = Signal(int, int, str)       # from the worker thread: generation, total, error
+
     def __init__(self, db_path: Path, parent=None):
         super().__init__(parent)
+        self.run_async = False
+        self.loading = False
+        self._gen = 0
+        self._job: threading.Thread | None = None
+        self._built.connect(self._job_done)
         self.db_path = Path(db_path)
         self.conn = sqlite3.connect(f"file:{self.db_path.as_posix()}?mode=ro", uri=True, check_same_thread=False)
         self.conn.execute("PRAGMA temp_store = FILE")
+        self._abort = threading.Event()
+        # checked every few thousand SQLite steps: stops a background ordering even between its statements
+        self.conn.set_progress_handler(lambda: 1 if self._abort.is_set() else 0, 20000)
         self.table = ""
         self.columns: list[str] = []
         self.filter_text = ""
@@ -62,22 +80,79 @@ class SqliteTableModel(QAbstractTableModel):
         self._reload()
         self.endResetModel()
 
-    def set_time_range(self, rng: tuple[int | None, int | None] | None) -> bool:
+    def set_time_range(self, rng: tuple[int | None, int | None] | None, reload: bool = True) -> bool:
         """Show only rows with a time inside rng (start, end in microseconds UTC; None = open end).
-        False when the time index is not available."""
-        if rng is not None and not self._attach_timeline():
-            return False
-        self.beginResetModel()
-        self.time_range = rng if rng and (rng[0] is not None or rng[1] is not None) else None
-        self._reload()
-        self.endResetModel()
-        return True
+        False when the time index is not available (the range is then not applied).
+        reload=False: only remember it, for the next set_table()."""
+        ok = rng is None or self._attach_timeline()
+        new = rng if ok and rng and (rng[0] is not None or rng[1] is not None) else None
+        if reload and new != self.time_range:
+            self.beginResetModel()
+            self.time_range = new
+            self._reload()
+            self.endResetModel()
+        self.time_range = new
+        return ok
+
+    def refresh(self) -> None:
+        """Build the current view again (e.g. the time index was rebuilt)."""
+        if self.table:
+            self.beginResetModel()
+            self._reload()
+            self.endResetModel()
 
     def clear(self) -> None:
+        self._stop_job()
         self.beginResetModel()
         self.table, self.columns, self.total = "", [], 0
         self._pages.clear()
         self.endResetModel()
+
+    def close(self) -> None:
+        self._stop_job()
+        self.conn.close()
+
+    # -- background ordering ---------------------------------------------------------
+    def _stop_job(self) -> None:
+        """Interrupt a running background ordering and wait for its thread (it ends within milliseconds)."""
+        self._gen += 1
+        job = self._job
+        if job is not None and job.is_alive():
+            self._abort.set()
+            self.conn.interrupt()
+            job.join()
+            self._abort.clear()
+        self._job = None
+        if self.loading:
+            self.loading = False
+            self.loadingChanged.emit(False)
+
+    def cancel(self) -> None:
+        """Stop a running search / sort / time range; the table stays empty until the next change."""
+        self._stop_job()
+
+    def _run(self, gen: int, sql: str, params: list) -> None:
+        try:
+            self.conn.execute("CREATE TEMP TABLE _view (n INTEGER PRIMARY KEY, r INTEGER NOT NULL)")
+            self.conn.execute(sql, params)
+            total = self.conn.execute("SELECT COALESCE(MAX(n), 0) FROM temp._view").fetchone()[0]
+            self._built.emit(gen, total, "")
+        except sqlite3.Error as e:
+            self._built.emit(gen, -1, "" if "interrupt" in str(e).lower() else str(e))
+
+    def _job_done(self, gen: int, total: int, error: str) -> None:
+        if gen != self._gen:                     # a newer reload replaced this one
+            return
+        self._job = None
+        self.beginResetModel()
+        self.total = max(total, 0)
+        self._pages.clear()
+        self.endResetModel()
+        self.loading = False
+        self.loadingChanged.emit(False)
+        if error:
+            self.failed.emit(error)
+        self.ready.emit()
 
     def _attach_timeline(self) -> bool:
         if self._tl:
@@ -147,11 +222,13 @@ class SqliteTableModel(QAbstractTableModel):
         return bool(self.filter_text) and value is not None and self.filter_text.lower() in str(value).lower()
 
     def _reload(self) -> None:
+        self._stop_job()
         self._pages.clear()
         self.direct = False
         self.conn.execute("DROP TABLE IF EXISTS temp._view")
         if not self.table:
             self.total = 0
+            self.ready.emit()
             return
         where, params = self._where()
         if not where and self.sort_col < 0:
@@ -160,16 +237,29 @@ class SqliteTableModel(QAbstractTableModel):
             hi = self.conn.execute(f"SELECT MAX(rowid) FROM {q(self.table)}").fetchone()[0]
             if lo is None:
                 self.total = 0
+                self.ready.emit()
                 return
             n = self._rows_hint
             if n is None or n != hi:
                 n = self.conn.execute(f"SELECT COUNT(*) FROM {q(self.table)}").fetchone()[0]
             if lo == 1 and hi == n:                            # numbered 1..N without gaps
                 self.direct, self.total = True, n
+                self.ready.emit()
                 return
+        sql = f"INSERT INTO temp._view(r) SELECT rowid FROM {q(self.table)}{where}{self._order()}"
+        if self.run_async:
+            self.total = 0
+            self.loading = True
+            self.loadingChanged.emit(True)
+            gen = self._gen
+            self._job = threading.Thread(target=self._run, args=(gen, sql, params), daemon=True,
+                                         name="table-view")
+            self._job.start()
+            return
         self.conn.execute("CREATE TEMP TABLE _view (n INTEGER PRIMARY KEY, r INTEGER NOT NULL)")
-        self.conn.execute(f"INSERT INTO temp._view(r) SELECT rowid FROM {q(self.table)}{where}{self._order()}", params)
+        self.conn.execute(sql, params)
         self.total = self.conn.execute("SELECT COALESCE(MAX(n), 0) FROM temp._view").fetchone()[0]
+        self.ready.emit()
 
     def select_sql(self) -> tuple[str, list]:
         """The whole current view as one query (column values only), e.g. for CSV export."""
@@ -213,6 +303,8 @@ class SqliteTableModel(QAbstractTableModel):
         """Where a table row is in the current view, or None when the view does not show it."""
         if self.direct:
             return rowid - 1 if 1 <= rowid <= self.total else None
+        if self.loading or not self.total:
+            return None
         r = self.conn.execute("SELECT n FROM temp._view WHERE r = ?", (int(rowid),)).fetchone()
         return r[0] - 1 if r else None
 

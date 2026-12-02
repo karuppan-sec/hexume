@@ -2,7 +2,8 @@
 
 Layout (top to bottom):
   header         title, index status, "..." menu (Rebuild index)
-  filter card    user, time range (chip), sessions (chips); what this evidence can / cannot answer
+  filter card    user, the shared time range (chip, also on Artifacts and Timeline), sessions (chips);
+                 what this evidence can / cannot answer. A session or a drag on the strip zooms in locally
   timeline strip lanes x time; sessions as bands, facts as dots (bars when the time is approximate);
                  drag to zoom, click a session to select it; folds away
   three panes    groups ("What happened": Stories, Logons & accounts, Execution, ...)  |
@@ -14,20 +15,20 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QDateTime, QPointF, QRectF, QSize, Qt, QTimeZone, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDateTimeEdit, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel,
                                QListWidget, QListWidgetItem, QMenu, QPushButton, QSplitter, QStackedWidget,
                                QStyledItemDelegate, QTextBrowser, QToolButton, QToolTip, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction)
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import mimir
 from ..core.mimir import kb
 from ..core.mimir.util import fmt_ts
 from . import theme
+from .timefilter import US, TimeFilterChip
 from .widgets import Card, PageHeader, Toggle, glyph_icon, hbox, label
 
-UTC = QTimeZone.utc()
 LANE_COLORS = {"Logons": "#0071e3", "Execution": "#af52de", "Files & web": "#30b0c7", "Persistence": "#ff9f0a",
                "Devices": "#34c759", "Alerts & accounts": "#ff3b30"}
 WHO = {"direct": "named in the record", "path": "the file is in this user's profile folder",
@@ -40,17 +41,8 @@ def _esc(s) -> str:
     return html.escape(str(s or ""))
 
 
-def _qdt(ts: float) -> QDateTime:
-    return QDateTime.fromSecsSinceEpoch(int(ts), UTC)
-
-
 def severity_color(sev: str) -> str:              # read per call: follows the light / dark switch
     return {"high": theme.DANGER, "medium": theme.WARNING}.get(sev, theme.TERTIARY)
-
-
-def _range_text(a: float, b: float) -> str:
-    s, e = fmt_ts(a), fmt_ts(b)
-    return f"{s[:16]} – {e[11:16] if s[:10] == e[:10] else e[:16]} UTC"
 
 
 def session_text(s: dict, with_date: bool = True) -> str:
@@ -284,23 +276,23 @@ class MimirPage(QWidget):
         menu = QMenu(self.more)
         self.rebuild_action = menu.addAction("Rebuild index", lambda: self.prepare(force=True))
         self.more.setMenu(menu)
+        self.time_chip = TimeFilterChip(
+            state, lambda: int(self.current_fact["ts"] * US) if self.current_fact else None)
         top = QHBoxLayout()
         top.addWidget(self.header, 1)
         top.addWidget(self.status, 0, Qt.AlignBottom)
-        top.addSpacing(6)
+        top.addSpacing(10)
+        top.addWidget(self.time_chip, 0, Qt.AlignBottom)
+        top.addSpacing(4)
         top.addWidget(self.more, 0, Qt.AlignBottom)
         lay.addLayout(top)
 
-        # -- filter card: user, time, sessions; coverage ----------------------------------
+        # -- filter card: user, sessions; coverage ----------------------------------------
         card = Card(margins=(16, 12, 16, 12), spacing=8)
         self.user_icon = GlyphLabel()
         self.user = QComboBox()
         self.user.setMinimumWidth(200)
         self.user.setToolTip("User")
-        self.time_chip = QPushButton()
-        self.time_chip.setObjectName("chip")
-        self.time_chip.setToolTip("Time range (UTC). You can also drag on the timeline.")
-        self.time_chip.clicked.connect(self._edit_range)
         self.chips = QHBoxLayout()
         self.chips.setSpacing(6)
         self.all_sessions = QToolButton()
@@ -311,8 +303,6 @@ class MimirPage(QWidget):
         row.setSpacing(10)
         row.addWidget(self.user_icon)
         row.addWidget(self.user)
-        row.addSpacing(6)
-        row.addWidget(self.time_chip)
         row.addSpacing(10)
         self.sessions_label = label("Sessions", "secondary")
         row.addWidget(self.sessions_label)
@@ -421,6 +411,7 @@ class MimirPage(QWidget):
         self.open_btn.clicked.connect(self._open_source)
         state.caseChanged.connect(self.reset)
         state.dataChanged.connect(self._data_changed)
+        state.timeRangeChanged.connect(self._shared_range_changed)
         self.retheme()
         self.reset()
 
@@ -526,9 +517,20 @@ class MimirPage(QWidget):
         self.sessions = mimir.sessions(self.state.case, user)
         info = next((u for u in mimir.users(self.state.case) if u["user"] == user), None)
         self.full_range = (info["first"] - 60, info["last"] + 60) if info else None
+        shared = self.state.time_range
+        if self.full_range and shared:                 # the shared time range narrows the user's whole period
+            a = max(self.full_range[0], shared[0] / US) if shared[0] is not None else self.full_range[0]
+            b = min(self.full_range[1], shared[1] / US) if shared[1] is not None else self.full_range[1]
+            self.full_range = (a, b) if b > a else None
+            self.sessions = [x for x in self.sessions if x["end"] >= a and x["start"] <= b]
         self._fill_sessions()
         if self.full_range:
             self._set_range(*self.full_range, session=None)
+        elif info:
+            self.range = None
+            self.reset_zoom.setVisible(False)
+            self._placeholder("This user has no activity in the chosen time range. Clear the time range (✕ in "
+                              "the chip above) or pick another user.")
 
     def _fill_sessions(self):
         while self.chips.count():
@@ -570,8 +572,6 @@ class MimirPage(QWidget):
     def _set_range(self, a: float, b: float, session: int | None):
         self.range = (a, b)
         self.session_id = session
-        self.time_chip.setText(f"  {_range_text(a, b)}  ✎")
-        self.time_chip.setIcon(glyph_icon("calendar", theme.SECONDARY, 14))
         for i in range(self.chips.count()):
             w = self.chips.itemAt(i).widget()
             if w:
@@ -579,46 +579,13 @@ class MimirPage(QWidget):
         self.reset_zoom.setVisible(not self._is_full())
         self.refresh()
 
+    def _shared_range_changed(self):
+        if self.state.case and self.user.count() and not self._loading:
+            self._user_changed()
+
     def _is_full(self) -> bool:
         return bool(self.full_range and self.range and abs(self.range[0] - self.full_range[0]) < 1
                     and abs(self.range[1] - self.full_range[1]) < 1)
-
-    def _edit_range(self):
-        if not self.range:
-            return
-        menu = QMenu(self)
-        box = QWidget()
-        bl = QVBoxLayout(box)
-        bl.setContentsMargins(12, 10, 12, 10)
-        bl.setSpacing(8)
-        t_from, t_to = QDateTimeEdit(_qdt(self.range[0])), QDateTimeEdit(_qdt(self.range[1]))
-        for w in (t_from, t_to):
-            w.setDisplayFormat("yyyy-MM-dd HH:mm")
-            w.setTimeZone(UTC)
-            w.setCalendarPopup(True)
-            w.setMinimumWidth(170)
-        apply_ = QPushButton("Apply")
-        apply_.setObjectName("primary")
-        whole = QPushButton("Whole period")
-        bl.addLayout(hbox(label("From", "secondary"), t_from, spacing=8))
-        bl.addLayout(hbox(label("To", "secondary"), t_to, spacing=8))
-        bl.addLayout(hbox(whole, None, apply_, spacing=8))
-        act = QWidgetAction(menu)
-        act.setDefaultWidget(box)
-        menu.addAction(act)
-
-        def done(full: bool):
-            menu.close()
-            if full and self.full_range:
-                self._set_range(*self.full_range, session=None)
-            else:
-                a, b = t_from.dateTime().toSecsSinceEpoch(), t_to.dateTime().toSecsSinceEpoch()
-                if b > a:
-                    self._set_range(a, b, session=None)
-
-        apply_.clicked.connect(lambda: done(False))
-        whole.clicked.connect(lambda: done(True))
-        menu.exec(self.time_chip.mapToGlobal(self.time_chip.rect().bottomLeft()))
 
     # -- data -------------------------------------------------------------------------------
     def refresh(self, keep_selection: bool = False):
@@ -846,8 +813,6 @@ class MimirPage(QWidget):
         self.user.clear()
         self.sessions = []
         self.range = self.full_range = None
-        self.time_chip.setText("  Time range")
-        self.time_chip.setIcon(glyph_icon("calendar", theme.SECONDARY, 14))
         self._fill_sessions()
         self.coverage.setText("")
         self.status.setText("")

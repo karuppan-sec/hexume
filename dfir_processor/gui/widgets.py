@@ -31,7 +31,8 @@ GLYPHS = {
 
 
 GLYPHS.update({                 # written as escapes so the code points are visible in the source
-    "mimir": "",          # history
+    "mimir": "\ue81c",          # history
+    "timeline": "\ue917",       # clock
     "stories": "", "person": "", "bolt": "", "openfile": "", "delete": "",
     "globe": "", "usb": "", "wifi": "", "power": "", "sliders": "",
     "warning": "", "key": "", "more": "", "calendar": "",

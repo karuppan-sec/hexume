@@ -181,6 +181,19 @@ QPushButton#chip {{ background: {CONTROL}; border: 1px solid {BUTTON_BORDER}; bo
     font-weight: 500; min-height: 16px; }}
 QPushButton#chip:hover {{ background: {BUTTON_HOVER}; }}
 QPushButton#chip:checked {{ background: {ROW_SELECTED}; border: 1px solid {ACCENT}; color: {TEXT}; }}
+QPushButton#chip[active="true"] {{ background: {ROW_SELECTED}; border: 1px solid {ACCENT}; color: {TEXT}; }}
+QToolButton#chipClear {{ background: transparent; border: none; color: {SECONDARY}; padding: 2px 6px;
+    border-radius: 10px; font-size: 9pt; }}
+QToolButton#chipClear:hover {{ background: {BUTTON_HOVER}; color: {TEXT}; }}
+QPushButton#menuItem {{ background: transparent; border: none; border-radius: 6px; padding: 6px 10px;
+    text-align: left; font-weight: 400; min-height: 16px; }}
+QPushButton#menuItem:hover {{ background: {ACCENT}; color: {ON_ACCENT}; }}
+QPushButton#menuItem:disabled {{ background: transparent; color: {DISABLED_TEXT}; }}
+QPushButton#layer {{ background: {CONTROL}; border: 1px solid {BUTTON_BORDER}; border-radius: 13px;
+    padding: 4px 12px; font-weight: 500; min-height: 16px; color: {SECONDARY}; }}
+QPushButton#layer:hover {{ background: {BUTTON_HOVER}; }}
+QPushButton#layer:checked {{ background: {CARD}; border: 1px solid {INPUT_BORDER}; color: {TEXT}; }}
+#danger {{ color: {DANGER_TEXT}; font-size: 9pt; }}
 QToolButton#chipMenu {{ background: transparent; border: none; color: {ACCENT}; padding: 4px 6px; font-weight: 500; }}
 QToolButton#chipMenu::menu-indicator {{ image: none; width: 0; }}
 QToolButton#more {{ background: transparent; border: none; border-radius: 7px; padding: 5px; }}

@@ -8,7 +8,10 @@ Where the expected hashes come from
                       or .md5 / .sha1 / .sha256 files next to the image
   Imager collection   the container hashes in <name>.case.json, then every file in the .zip
                       against the per-file hashes in the manifest inside it
-  folder              files against the collection manifest in it, if there is one
+  folder              files against the collection manifest in it, if there is one. A folder inside an
+                      unzipped collection (its C folder) points to the collection's top folder, and an
+                      unzipped collection whose .zip is still next to it points to the .zip, which is the
+                      better choice: only the .zip is covered by the hashes recorded at collection
   anything else       nothing to compare: the computed hashes become the baseline
 The investigator can also type a hash from the acquisition paperwork.
 
@@ -91,6 +94,9 @@ class Inspection:
     record: str = ""                # the Imager's .case.json, if found
     record_intact: bool | None = None   # .case.json matches its .sha256 file
     manifest_entries: int = 0       # files listed in a collection manifest
+    content_size: int = 0           # collection: bytes of the files in it (size also counts the .zip itself)
+    collection_root: str = ""       # folder: it is part of an unzipped collection whose top folder is this
+    original_zip: str = ""          # unzipped collection: its .zip, still next to it
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -473,9 +479,19 @@ def inspect(path: Path) -> Inspection:
             ins.size = sum(int(r.get("size") or 0) for r in rows)
         ins.format = f"Folder · {ins.manifest_entries:,} files in its collection manifest" if ins.manifest_entries \
             else "Folder"
-        rec = find_record(path)
+        ins.content_size = ins.size
+        rec = find_record(path) or next(iter(sorted(path.glob("*.case.json"))), None)   # unzipped: a copy inside
         if rec:
             ins.record = str(rec)
+            _refs, ins.record_intact = _record_refs(rec, container=False)   # its hashes are the .zip's, not a folder's
+        if man:
+            z = original_zip(path, rec)
+            if z:
+                ins.original_zip = str(z)
+        else:
+            root = collection_above(path)
+            if root:
+                ins.collection_root = str(root)
         return ins
 
     ext = path.suffix.lower()
@@ -501,7 +517,8 @@ def inspect(path: Path) -> Inspection:
                 if found:
                     rows = _manifest_rows(z.read(found))
                     ins.manifest_entries = len(rows)
-                    ins.size += sum(i.file_size for i in z.infolist())
+                    ins.content_size = sum(i.file_size for i in z.infolist())
+                    ins.size += ins.content_size          # the .zip is read once, then every file in it
         except zipfile.BadZipFile as e:
             ins.problems.append(f"The .zip cannot be read: {e}")
         ins.format = f"Collection · {ins.manifest_entries:,} files" if ins.manifest_entries else "ZIP archive"
@@ -519,6 +536,59 @@ def inspect(path: Path) -> Inspection:
         refs, ins.record_intact = _record_refs(rec, container=ins.kind == "zip")
         ins.references += refs
     return ins
+
+
+def collection_above(folder: Path, levels: int = 3) -> Path | None:
+    """The top folder of the unzipped collection that ``folder`` is part of (e.g. folder = <collection>/C),
+    or None. The folder must be listed in that collection's manifest."""
+    folder = Path(folder)
+    cur = folder
+    for _ in range(levels):
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        man = next((cur / m for m in MANIFESTS if (cur / m).is_file()), None)
+        if man is None:
+            continue
+        rel = folder.relative_to(cur).as_posix().lower().rstrip("/") + "/"
+        try:
+            rows = _manifest_rows(man.read_bytes())
+        except OSError:
+            return None
+        if any((r.get("archive_path") or "").replace("\\", "/").lower().startswith(rel) for r in rows):
+            return cur
+        return None
+    return None
+
+
+def original_zip(folder: Path, record: Path | None = None) -> Path | None:
+    """The .zip an unzipped collection came from, if it is still next to it (named in its record, or
+    <folder name>.zip beside the folder) and holds a collection manifest."""
+    folder = Path(folder)
+    names: list[Path] = []
+    for rec in [r for r in (record, folder / (folder.name + ".case.json")) if r]:
+        try:
+            container = json.loads(Path(rec).read_text(encoding="utf-8")).get("image", {}).get("container", "")
+        except (OSError, ValueError):
+            container = ""
+        if container:
+            names += [Path(rec).parent / container, folder.parent / container]
+    names.append(folder.parent / (folder.name + ".zip"))
+    seen = set()
+    for z in names:
+        key = str(z).lower()
+        if key in seen or z.parent == folder:
+            continue
+        seen.add(key)
+        try:
+            if z.is_file() and zipfile.is_zipfile(z):
+                with zipfile.ZipFile(z) as zf:
+                    if any(m in zf.namelist() for m in MANIFESTS):
+                        return z
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return None
 
 
 def _close_ewf(ewf):

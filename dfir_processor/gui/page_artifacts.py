@@ -7,6 +7,9 @@ in the tree folds open and closed, and the choice is remembered.
 Search filters the rows; the cells that contain the search text are highlighted
 (the matched characters strongest), and the inspector highlights the text in
 every field of the selected record.
+The time range in the header (shared with Timeline and Mimir) keeps only rows with
+a time inside it. Searching, sorting and the time range run in the background on
+big tables, with Stop.
 """
 
 from __future__ import annotations
@@ -19,15 +22,18 @@ from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QPointF, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHeaderView, QLineEdit, QMenu,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
+                               QMenu,
                                QPushButton, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QTableView, QTextBrowser, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
+from ..core import timeindex
 from ..core.eventlogs import (KEY, SECTIONS, channel_title, display_order, ensure_groups, is_event_log_table,
                               section_of)
 from . import theme
 from .sql_model import SqliteTableModel
+from .timefilter import TimeFilterChip
 from .widgets import PageHeader, glyph_icon, hbox, label
 from .workers import Task
 
@@ -188,7 +194,13 @@ class ArtifactsPage(QWidget):
         lay.setContentsMargins(36, 30, 36, 24)
         lay.setSpacing(14)
         self.header = PageHeader("Artifacts", "Parsed results from every processing module.")
-        lay.addWidget(self.header)
+        self.time_chip = TimeFilterChip(state, self.selected_time)
+        top = QHBoxLayout()
+        top.addWidget(self.header, 1)
+        top.addWidget(self.time_chip, 0, Qt.AlignBottom)
+        lay.addLayout(top)
+        self._pending_row: int | None = None         # "Open source record" while the view is still being built
+        self._first_hit = False                       # select the first search result once the rows are there
 
         self.tree = ArtifactTree()
         self.tree.setHeaderHidden(True)
@@ -227,7 +239,18 @@ class ArtifactsPage(QWidget):
         self.search.setFixedWidth(260)
         self.search.setClearButtonEnabled(True)
         self.export = QPushButton("Export CSV…")
-        rl.addLayout(hbox(self.title, self.count, None, self.search, self.export, spacing=10))
+        self.busy = label("", "tertiary")
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("link")
+        self.stop_btn.clicked.connect(self._stop)
+        self.busy.setVisible(False)
+        self.stop_btn.setVisible(False)
+        self.time_note = label("", "tertiary")
+        self.time_note.setVisible(False)
+        rl.addLayout(hbox(self.title, self.count, self.busy, self.stop_btn, self.time_note, None, self.search,
+                          self.export, spacing=10))
+        self._busy_timer = QTimer(self, singleShot=True, interval=200)   # no flash for quick ones
+        self._busy_timer.timeout.connect(self._show_busy)
 
         self.table = QTableView()
         self.table.setAlternatingRowColors(True)
@@ -298,6 +321,8 @@ class ArtifactsPage(QWidget):
         state.caseChanged.connect(self.reload)
         state.dataChanged.connect(self.reload)
         state.processingChanged.connect(self._update_empty)
+        state.timeRangeChanged.connect(self._apply_time_range)
+        state.timeIndexChanged.connect(self._index_rebuilt)
         self._show_empty()
 
     def _show_empty(self):
@@ -318,7 +343,8 @@ class ArtifactsPage(QWidget):
         keep = self._key(self.current)
         self.tree.clear()
         if self.model:
-            self.model.clear()
+            self.model.close()
+            self.model.deleteLater()
         self.model = None
         self.current = None
         self.finder.term = ""
@@ -340,6 +366,10 @@ class ArtifactsPage(QWidget):
             self._groups_task.start()
 
         self.model = SqliteTableModel(case.db_path, self)
+        self.model.run_async = True
+        self.model.loadingChanged.connect(self._loading)
+        self.model.ready.connect(self._view_ready)
+        self.model.failed.connect(lambda e: self.count.setText(f"Could not show the rows: {e}"[:140]))
         self.table.setModel(self.model)
         self.table.selectionModel().currentRowChanged.connect(self._row_selected)
         select = None
@@ -553,6 +583,8 @@ class ArtifactsPage(QWidget):
         self.search.clear()
         self.search.blockSignals(False)
         self.finder.term = ""
+        self._first_hit = False
+        self.model.set_time_range(self.state.time_range, reload=False)
         self.model.set_table(e["table_name"], e["columns"], (v["column"], v["value"]) if v else None,
                              rows=None if v else e.get("row_count"))
         self.title.setText(v["title"] if v else e["title"])
@@ -570,7 +602,92 @@ class ArtifactsPage(QWidget):
         if self.model and self.current:
             total = self._total()
             n = self.model.total
-            self.count.setText(f"{n:,} of {total:,} rows" if self.model.filter_text else f"{total:,} rows")
+            narrowed = self.model.filter_text or self.model.time_applies
+            if self.model.loading:
+                self.count.setText(f"{total:,} rows")
+            else:
+                self.count.setText(f"{n:,} of {total:,} rows" if narrowed else f"{total:,} rows")
+            no_times = bool(self.state.time_range) and not self.model.time_applies
+            self.time_note.setText("No times in this table, so the time range does not apply")
+            self.time_note.setVisible(no_times)
+
+    # -- background work: search, sort, time range ------------------------------------
+    def _loading(self, on: bool):
+        if on:
+            m = self.model
+            self.busy.setText("Searching…" if m.filter_text else "Sorting…" if m.sort_col >= 0
+                              else "Applying the time range…")
+            self._busy_timer.start()
+        else:
+            self._busy_timer.stop()
+            self.busy.setVisible(False)
+            self.stop_btn.setVisible(False)
+
+    def _show_busy(self):
+        if self.model and self.model.loading:
+            self.busy.setVisible(True)
+            self.stop_btn.setVisible(True)
+            self.time_note.setVisible(False)
+
+    def _stop(self):
+        if self.model and self.model.loading:
+            self.model.cancel()
+            self._pending_row = None
+            self._first_hit = False
+            self.count.setText("Stopped. Change the search, sort or time range to try again.")
+
+    def _view_ready(self):
+        """The current view's rows are known: counts, the first search result, a pending "Open source record"."""
+        if not (self.model and self.current):
+            return
+        self._update_count()
+        self.table.viewport().update()
+        if self._pending_row is not None:
+            rowid, self._pending_row = self._pending_row, None
+            self._first_hit = False
+            self._select_rowid(rowid)
+            return
+        if self._first_hit:
+            self._first_hit = False
+            if self.model.filter_text and self.model.total:
+                # select the first result and bring its matching cell to the middle of the table
+                vals = self.model.row_values(0)
+                col = next((i for i, val in enumerate(vals) if self.model.matches(val)), 0)
+                idx = self.model.index(0, col)
+                self.table.setCurrentIndex(idx)
+                self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
+            else:
+                self.detail.setHtml(f"<p style='color:{theme.TERTIARY}'>"
+                                    + ("No matching rows." if self.model.filter_text else "Select a row to inspect it.")
+                                    + "</p>")
+
+    def _apply_time_range(self):
+        if not (self.model and self.current):
+            return
+        if not self.model.set_time_range(self.state.time_range) and self.state.time_range:
+            self.time_note.setText("The time index is still being built")
+            self.time_note.setVisible(True)
+        self._update_count()
+
+    def _index_rebuilt(self):
+        if self.model and self.current and self.state.time_range:
+            self.model.set_time_range(self.state.time_range, reload=False)
+            self.model.refresh()
+            self._update_count()
+
+    def selected_time(self) -> int | None:
+        """The time of the selected row (its first time column in the index), for "1 hour either side"."""
+        cur = self.table.currentIndex()
+        idx = self.state.time_index()
+        if not (self.model and self.current and cur.isValid() and idx is not None):
+            return None
+        cols = [s["column_name"] for s in idx.sources() if s["table_name"] == self.model.table]
+        vals = dict(zip(self.model.columns, self.model.row_values(cur.row())))
+        for c in cols:
+            us = timeindex.parse_us(vals.get(c))
+            if us is not None:
+                return us
+        return None
 
     # -- open the evidence behind a Mimir fact ------------------------------------
     def open_source(self, table: str, rowid: int) -> bool:
@@ -587,35 +704,31 @@ class ArtifactsPage(QWidget):
             self.tree_filter.clear()                 # the row's table must be visible in the tree
         self.tree.setCurrentItem(target)
         if self.model.filter_text:                   # same table already open with a search: show every row again
+            self.search.blockSignals(True)
             self.search.clear()
+            self.search.blockSignals(False)
             self._apply_search()
+        if self.model.loading:                       # the view is being built: select the row when it is ready
+            self._pending_row = rowid
+        else:
+            self._select_rowid(rowid)
+        return True
+
+    def _select_rowid(self, rowid: int):
         row = self.model.row_of(rowid)
         if row is None:
-            return True
+            return
         idx = self.model.index(row, 0)
         self.table.setCurrentIndex(idx)
         self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
-        return True
 
     # -- search ----------------------------------------------------------------
     def _apply_search(self):
         if not (self.model and self.current):
             return
+        self._first_hit = True                       # handled in _view_ready, now or when the search finishes
+        self.finder.term = self.search.text().strip()
         self.model.set_filter(self.search.text())
-        self.finder.term = self.model.filter_text
-        self._update_count()
-        self.table.viewport().update()
-        if self.model.filter_text and self.model.total:
-            # select the first result and bring its matching cell to the middle of the table
-            vals = self.model.row_values(0)
-            col = next((i for i, val in enumerate(vals) if self.model.matches(val)), 0)
-            idx = self.model.index(0, col)
-            self.table.setCurrentIndex(idx)
-            self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
-        else:
-            self.detail.setHtml(f"<p style='color:{theme.TERTIARY}'>"
-                                + ("No matching rows." if self.model.filter_text else "Select a row to inspect it.")
-                                + "</p>")
 
     def _row_selected(self, cur: QModelIndex, _prev):
         if not (self.model and cur.isValid()):

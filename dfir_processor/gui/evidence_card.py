@@ -26,7 +26,7 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from ..core import verify
 from ..core.evidence import scan_ewf_segments
@@ -84,6 +84,8 @@ VM_NAMES = {".vmdk": "VMDK", ".vhd": "VHD", ".vhdx": "VHDX", ".vdi": "VDI", ".qc
 
 class EvidenceCard(Card):
     changeRequested = Signal()
+    useInstead = Signal(str)             # the original .zip of an unzipped collection
+
 
     def __init__(self, parent=None):
         super().__init__(spacing=14, margins=(22, 18, 22, 20), parent=parent)
@@ -108,6 +110,23 @@ class EvidenceCard(Card):
         head.addLayout(names, 1)
         head.addWidget(self.change_btn, 0, Qt.AlignTop)
         self.add(head)
+
+        # a note above the figures: "Using the whole collection folder", "The original .zip is next to it"
+        self.notice = QFrame()
+        self.notice.setObjectName("banner")
+        nl = QHBoxLayout(self.notice)
+        nl.setContentsMargins(14, 10, 14, 10)
+        nl.setSpacing(12)
+        self.notice_text = label("", "bannerBody", wrap=True)
+        self.notice_text.setTextFormat(Qt.RichText)
+        self.notice_btn = QPushButton("Use the .zip instead")
+        self.notice_btn.setObjectName("primary")
+        self.notice_btn.clicked.connect(lambda: self.useInstead.emit(self._instead))
+        nl.addWidget(self.notice_text, 1)
+        nl.addWidget(self.notice_btn, 0, Qt.AlignVCenter)
+        self.notice.setVisible(False)
+        self._instead = ""
+        self.add(self.notice)
 
         # big figures
         self.stats_box = QWidget()
@@ -152,11 +171,20 @@ class EvidenceCard(Card):
             self._segment_chips(path, None)          # which segments are there, which are missing
         self._msg(f"<span style='color:{theme.DANGER_TEXT}'>{escape(error)}</span>")
 
-    def show_inspection(self, path: Path, ins: verify.Inspection):
-        self._last = ("ok", path, ins)
+    def show_inspection(self, path: Path, ins: verify.Inspection, note: str = ""):
+        """note: why this evidence is shown (e.g. the collection folder was used instead of its C folder)."""
+        self._last = ("ok", path, ins, note)
         self._header(path, "bad" if ins.problems else "ok")
         self._clear_all()
         record = self._read_record(ins.record)
+        self._instead = ins.original_zip
+        if ins.original_zip:
+            self._notice((note + "<br><br>" if note else "")
+                         + f"<b>The original {escape(Path(ins.original_zip).name)} is next to this folder.</b> "
+                         "Use it instead: it is checked against the hashes recorded when it was collected, and "
+                         "Hexume reads it as it is, with no need to unzip it.", button=True)
+        elif note:
+            self._notice(note)
 
         # big figures
         kind = ins.kind
@@ -167,7 +195,7 @@ class EvidenceCard(Card):
             self._stat(f"{n}", "", "Segment" if n == 1 else "Segments", note="All present" if n > 1 else "")
             self._stat("E01", "", "Format", note=self._compression(record))
         elif kind in ("zip", "folder"):
-            head, sub = _split_size(ins.size)
+            head, sub = _split_size(ins.content_size or ins.size)
             self._stat(head, sub, "Total size" if kind == "folder" else "Collected data")
             if ins.manifest_entries:
                 self._stat(f"{ins.manifest_entries:,}", "", "Files in the manifest")
@@ -205,7 +233,9 @@ class EvidenceCard(Card):
                 ins.record_intact, f"<span style='color:{theme.SECONDARY}'>no .sha256 file to check it</span>")
             self._row("Hexume Imager record", f"{escape(Path(ins.record).name)} &nbsp;·&nbsp; {state}", rich=True)
         if ins.manifest_entries:
-            self._row("Collection manifest", f"{ins.manifest_entries:,} files with their hashes")
+            self._row("Collection manifest", f"{ins.manifest_entries:,} files with their hashes"
+                      + (". Each file is checked against it; the manifest file itself is not covered by a "
+                         "recorded hash (the .zip is)" if kind == "folder" else ""))
         if not ins.verifiable and kind != "folder":
             self._row("Reference hash", "None found. Verifying records a baseline, so any later change is detected.")
         elif kind == "folder" and not ins.manifest_entries:
@@ -224,7 +254,7 @@ class EvidenceCard(Card):
         elif state == "error":
             self.show_error(path, rest[0])
         else:
-            self.show_inspection(path, rest[0])
+            self.show_inspection(path, rest[0], rest[1] if len(rest) > 1 else "")
 
     # -- pieces ---------------------------------------------------------------------------
     def _header(self, path: Path, tone: str):
@@ -253,6 +283,12 @@ class EvidenceCard(Card):
         self.chips_box.setVisible(False)
         self.grid_box.setVisible(False)
         self.message.setVisible(False)
+        self.notice.setVisible(False)
+
+    def _notice(self, html: str, button: bool = False):
+        self.notice_text.setText(html)
+        self.notice_btn.setVisible(button)
+        self.notice.setVisible(True)
 
     def _msg(self, html: str):
         self.message.setText(html)

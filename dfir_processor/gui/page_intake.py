@@ -300,8 +300,9 @@ class IntakePage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
         self.t_image = Tile("disk", "Disk image", "E01 (all segments), dd / raw, VMDK, VHDX")
-        self.t_zip = Tile("export", "Imager collection", "The .zip from the Hexume Imager, with its manifest")
-        self.t_folder = Tile("folder", "Folder", "A triage collection or exported files")
+        self.t_zip = Tile("export", "Triage collection (.zip)",
+                          "The .zip from the Hexume Imager. Used as it is: no need to unzip it")
+        self.t_folder = Tile("folder", "Folder", "Exported files, or a collection that was unzipped")
         lay.addLayout(tile_row(self.t_image, self.t_zip, self.t_folder))
         self.t_image.clicked.connect(lambda: self._pick("image"))
         self.t_zip.clicked.connect(lambda: self._pick("zip"))
@@ -310,6 +311,8 @@ class IntakePage(QWidget):
         self.found = EvidenceCard()
         self.found.setVisible(False)
         self.found.changeRequested.connect(lambda: self._pick(self._kind_tile()))
+        self.found.useInstead.connect(lambda z: self.set_evidence(Path(z)))
+        self._why = ""                    # shown on the card: why this evidence was used
         lay.addWidget(self.found)
         self.drop_hint = label("Or drop the first segment (.E01), an image, a .zip or a folder onto this window.",
                                "tertiary")
@@ -325,8 +328,8 @@ class IntakePage(QWidget):
         if kind == "folder":
             path = QFileDialog.getExistingDirectory(self, "Select the evidence folder", start)
         elif kind == "zip":
-            path, _ = QFileDialog.getOpenFileName(self, "Select the Imager collection", start,
-                                                  "Hexume Imager collections (*.zip);;All files (*)")
+            path, _ = QFileDialog.getOpenFileName(self, "Select the triage collection", start,
+                                                  "Triage collections (*.zip);;All files (*)")
         else:
             path, _ = QFileDialog.getOpenFileName(
                 self, "Select the image (first segment)", start,
@@ -342,10 +345,11 @@ class IntakePage(QWidget):
         for t, key in ((self.t_image, "image"), (self.t_zip, "zip"), (self.t_folder, "folder")):
             t.setChecked(k == key)
 
-    def set_evidence(self, path: Path):
+    def set_evidence(self, path: Path, why: str = ""):
         """Inspect the evidence (segments, stored hashes, notes) in the background."""
         if self.case:                     # the case is created with this evidence; it cannot change any more
             return
+        self._why = why
         self.evidence = path
         self.ins = None
         self.found.setVisible(True)
@@ -357,6 +361,15 @@ class IntakePage(QWidget):
         def ok(ins):
             if self._inspect_task is task:
                 self._inspect_task = None
+                if ins.collection_root and Path(ins.collection_root) != path:
+                    # a folder inside an unzipped collection (its C folder): use the whole collection, which
+                    # has the manifest to check every file against, and finds the .zip if it is still there
+                    rel = path.relative_to(ins.collection_root)
+                    self.set_evidence(Path(ins.collection_root),
+                                      f"<b>Using the whole collection.</b> “{escape(str(rel))}” is part of the "
+                                      f"unzipped collection “{escape(Path(ins.collection_root).name)}”, whose "
+                                      "manifest lists every file with its hashes. Processing finds the same files.")
+                    return
                 self.ins = ins
                 self._show_found()
 
@@ -373,7 +386,7 @@ class IntakePage(QWidget):
 
     def _show_found(self):
         self._sync_tiles()
-        self.found.show_inspection(self.evidence, self.ins)
+        self.found.show_inspection(self.evidence, self.ins, self._why)
         self._prefill()
         self._update_nav()
 

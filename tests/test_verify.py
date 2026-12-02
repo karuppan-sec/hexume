@@ -229,6 +229,37 @@ class Collection(unittest.TestCase):
             (folder / "C/Users/a/NTUSER.DAT").write_bytes(b"changed")
             self.assertEqual(verify.verify(folder).status, "mismatch")
 
+    def test_unzipped_collection_points_to_its_zip_and_top_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            z = self._zip(d)
+            rec = json.loads((d / "Triage.case.json").read_text())
+            rec["image"] = {"container": z.name}
+            (d / "Triage.case.json").write_text(json.dumps(rec))
+            folder = d / "Triage"
+            zipfile.ZipFile(z).extractall(folder)
+            top = verify.inspect(folder)
+            self.assertEqual(top.original_zip, str(z))               # the .zip is still there: use it instead
+            self.assertEqual(top.record, str(d / "Triage.case.json"))
+            self.assertEqual(top.collection_root, "")
+            for inner in (folder / "C", folder / "C" / "Users" / "a"):  # its C folder, or deeper
+                ins = verify.inspect(inner)
+                self.assertEqual(ins.collection_root, str(folder), inner)
+                self.assertEqual(ins.manifest_entries, 0)
+            # a folder the manifest does not list is not taken for part of the collection
+            (folder / "Other").mkdir()
+            self.assertEqual(verify.inspect(folder / "Other").collection_root, "")
+            # without the .zip next to it, the folder is used on its own
+            z.rename(d / "moved.bin")
+            self.assertEqual(verify.inspect(folder).original_zip, "")
+
+    def test_collection_size_is_the_collected_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            z = self._zip(Path(d))
+            ins = verify.inspect(z)
+            self.assertEqual(ins.content_size, sum(i.file_size for i in zipfile.ZipFile(z).infolist()))
+            self.assertEqual(ins.size, z.stat().st_size + ins.content_size)   # what verifying reads
+
 
 class Records(unittest.TestCase):
     def test_history(self):
