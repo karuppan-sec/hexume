@@ -98,7 +98,8 @@ def vm_name_for(case_number: str, evidence_number: str) -> str:
 # -----------------------------------------------------------------------------
 LAUNCH_PS1 = r'''
 param([string]$AimCli, [string]$AimLl, [string]$DriverDir, [string]$Image, [string]$Provider, [string]$Overlay,
-      [string]$VmName, [string]$VmDir, [int]$MemoryMB = 4096, [int]$Cpus = 2, [string]$StatusFile, [switch]$NoVm, [switch]$NoConsole)
+      [string]$VmName, [string]$VmDir, [int]$MemoryMB = 4096, [int]$Cpus = 2, [string]$StatusFile, [switch]$NoVm, [switch]$NoConsole,
+      [switch]$BypassLogon, [string]$BypassAccounts, [string]$SelfExe, [string]$SelfArgs)
 $ErrorActionPreference = 'Stop'
 $info = @{}
 function Status([string]$state, [string]$msg) {
@@ -173,6 +174,55 @@ try {
     $info.sizeBytes = $disk.Size
     $size = if ($disk.Size -ge 1GB) { '{0:N1} GB' -f ($disk.Size / 1GB) } else { '{0:N0} MB' -f ($disk.Size / 1MB) }
     Status 'mounted' ("Mounted as PhysicalDrive{0} ({1}, {2}), AIM device {3}" -f $disk.Number, $disk.PartitionStyle, $size, $dev)
+
+    # 2b. Optional: clear the Windows logon password on the overlay, so the VM
+    # can be signed into without knowing it. Every write goes to the overlay via
+    # AIM's write filter, so the evidence image is still untouched.
+    if ($BypassLogon) {
+        Status 'bypass' 'Clearing the Windows logon password (changes go to the overlay, not the evidence)'
+        $sam = $null; $addedLetter = $null; $addedPart = $null
+        foreach ($p in (Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue)) {
+            if ($p.Type -eq 'Reserved') { continue }
+            $dl = $p.DriveLetter; $temp = $false
+            if (-not $dl) {           # no drive letter: give the partition one for a moment
+                $free = (68..90 | ForEach-Object { [char]$_ } | Where-Object { -not (Test-Path ("{0}:\" -f $_)) } | Select-Object -First 1)
+                if ($free) {
+                    try { Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $p.PartitionNumber -AccessPath ("{0}:" -f $free) -ErrorAction Stop
+                          $dl = $free; $temp = $true } catch { $dl = $null }
+                }
+            }
+            if ($dl) {
+                if (Test-Path -LiteralPath ("{0}:\Windows\System32\config\SAM" -f $dl)) {
+                    $sam = "{0}:\Windows\System32\config\SAM" -f $dl
+                    if ($temp) { $addedLetter = $dl; $addedPart = $p.PartitionNumber }
+                    break
+                }
+                if ($temp) { Remove-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $p.PartitionNumber -AccessPath ("{0}:" -f $dl) -ErrorAction SilentlyContinue }
+            }
+        }
+        if ($sam) {
+            $bypassStatus = Join-Path (Split-Path $StatusFile) 'bypass.json'
+            Remove-Item -LiteralPath $bypassStatus -ErrorAction SilentlyContinue
+            $ba = @(); if ($SelfArgs) { $ba += ($SelfArgs -split ' ') }
+            $ba += @('--bypass-logon', $sam, '--status', $bypassStatus)
+            if ($BypassAccounts) { $ba += @('--accounts', $BypassAccounts) }
+            [void](Native $SelfExe $ba 120)
+            $j = $null
+            try { $j = Get-Content -Raw -LiteralPath $bypassStatus -ErrorAction Stop | ConvertFrom-Json } catch {}
+            if ($j -and $j.ok) {
+                $info.bypass = if ($j.changed) { 'password cleared for ' + ((@($j.cleared)) -join ', ') } else { 'no local account changed' }
+                foreach ($w in @($j.warnings)) { if ($w) { Log ('   ! ' + $w) } }
+            } else {
+                $info.bypass = 'failed'
+                Log ('   logon bypass error: ' + $(if ($j -and $j.error) { $j.error } else { 'no result from the bypass helper' }))
+            }
+            if ($addedLetter) { Remove-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $addedPart -AccessPath ("{0}:" -f $addedLetter) -ErrorAction SilentlyContinue }
+        } else {
+            $info.bypass = 'skipped: no Windows system volume found'
+            Log '   logon bypass skipped: no Windows system volume on the image'
+        }
+        Status 'mounted' ("Image mounted; logon bypass: {0}" -f $info.bypass)
+    }
     if ($NoVm) { exit 0 }
 
     # 3. Isolated Hyper-V VM on the mounted disk
@@ -293,8 +343,16 @@ class VmLauncher:
         except OSError:
             return ""
 
+    @staticmethod
+    def _self_invocation() -> tuple[str, str]:
+        """How to call this application again (the same split page_mount uses):
+        the frozen exe on its own, or the Python interpreter plus -m."""
+        exe = sys.executable
+        return (exe, "") if getattr(sys, "frozen", False) else (exe, "-m dfir_processor")
+
     def launch(self, image: Path, vm_name: str, memory_mb: int = 4096, cpus: int = 2, no_vm: bool = False,
-               wait: bool = False, console: bool = True) -> tuple[bool, str]:
+               wait: bool = False, console: bool = True, bypass_logon: bool = False,
+               bypass_accounts: str = "") -> tuple[bool, str]:
         provider = provider_for(image)
         if provider is None:
             return False, f"{Path(image).suffix or 'This evidence'} is not a bootable disk image"
@@ -305,10 +363,13 @@ class VmLauncher:
         script = self._write("launch.ps1", LAUNCH_PS1)
         overlay = self.dir / f"{Path(image).name}.writeoverlay.diff"
         self.status_file.unlink(missing_ok=True)
+        self_exe, self_args = self._self_invocation()
         args = [("-AimCli", self.aim.cli), ("-AimLl", self.aim.ll or ""), ("-DriverDir", self.aim.driver_dir or ""),
                 ("-Image", image), ("-Provider", provider), ("-Overlay", overlay), ("-VmName", vm_name),
-                ("-VmDir", self.dir), ("-MemoryMB", memory_mb), ("-Cpus", cpus), ("-StatusFile", self.status_file)]
-        flags = (["-NoVm"] if no_vm else []) + ([] if console else ["-NoConsole"])
+                ("-VmDir", self.dir), ("-MemoryMB", memory_mb), ("-Cpus", cpus), ("-StatusFile", self.status_file),
+                ("-SelfExe", self_exe), ("-SelfArgs", self_args), ("-BypassAccounts", bypass_accounts or "")]
+        flags = (["-NoVm"] if no_vm else []) + ([] if console else ["-NoConsole"]) + \
+                (["-BypassLogon"] if bypass_logon else [])
         return self._run(self._ps_args(script, args) + flags, wait)
 
     def stop(self, image: Path, vm_name: str, wait: bool = False) -> tuple[bool, str]:

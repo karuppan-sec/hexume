@@ -6,6 +6,12 @@
     hexume --mount EVIDENCE DRIVE [--label NAME] [--status FILE]
                                          read-only, no-execute mount (needs WinFsp);
                                          runs until the process is stopped
+    hexume --list-accounts SAM           print the local accounts in a SAM hive (JSON)
+    hexume --bypass-logon SAM [--accounts "A,B"] [--no-enable]
+                                         clear the password of the chosen local accounts
+                                         in a SAM hive so the system can be signed into
+                                         with a blank password (JSON result). Only ever
+                                         run against the Arsenal Image Mounter overlay copy.
     --debug                              detailed logging for this run (also: Settings > Logging)
 
 Log files: %LOCALAPPDATA%/Hexume/logs/
@@ -66,6 +72,42 @@ def main() -> int:
             return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
 
         return run_mount(args[1], args[2], label=opt2("--label") or "Evidence", status_file=opt2("--status"))
+
+    if args and args[0] in ("--list-accounts", "--bypass-logon") and len(args) >= 2:
+        import json
+        from pathlib import Path
+
+        from .core import logonbypass
+
+        def opt3(name):
+            return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+
+        sam = args[1]
+        status_path = opt3("--status")
+        try:
+            if args[0] == "--list-accounts":
+                result = {"ok": True, "accounts": [vars(a) for a in logonbypass.list_accounts(sam)]}
+            else:
+                names = [n for n in (opt3("--accounts") or "").replace(";", ",").split(",") if n.strip()]
+                res = logonbypass.bypass_logon(sam, accounts=names or None, enable="--no-enable" not in args)
+                result = {"ok": True, "changed": res.changed, "cleared": res.cleared, "enabled": res.enabled,
+                          "unchanged": res.unchanged, "clean": res.clean, "warnings": res.warnings,
+                          "accounts": [vars(a) for a in res.accounts]}
+            code = 0
+        except Exception as e:                       # noqa: BLE001 - report to the caller as JSON
+            result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            code = 2
+        payload = json.dumps(result)
+        if status_path:                              # the windowed exe has no stdout; the caller reads this file
+            try:
+                Path(status_path).write_text(payload, encoding="utf-8")
+            except OSError:
+                pass
+        try:
+            print(payload)
+        except Exception:                            # noqa: BLE001 - no stdout in a windowed build
+            pass
+        return code
 
     from .core import applog
 

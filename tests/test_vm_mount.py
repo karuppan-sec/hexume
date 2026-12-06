@@ -52,6 +52,32 @@ class VmHelpers(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("not a bootable disk image", msg)
 
+    def test_self_invocation_from_source(self):
+        import sys
+        exe, pre = VmLauncher._self_invocation()
+        self.assertEqual(exe, sys.executable)
+        self.assertEqual(pre, "-m dfir_processor")          # the test runs from source, not frozen
+
+    def test_launch_passes_bypass_options(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "aim_cli.exe").write_bytes(b"")
+            img = root / "disk.raw"                          # provider "None"; no libewf needed
+            img.write_bytes(b"\x00" * 512)
+            vl = VmLauncher(root, AimSetup(cli=root / "aim_cli.exe"))
+            seen = {}
+            vl._run = lambda args, wait: (seen.update(args=args) or (True, ""))   # no elevation in the test
+
+            ok, _ = vl.launch(img, "VM", bypass_logon=True, bypass_accounts="Administrator, Alice")
+            self.assertTrue(ok)
+            self.assertIn("-BypassLogon", seen["args"])
+            self.assertIn("-SelfExe", seen["args"])
+            self.assertIn("Administrator, Alice", seen["args"])
+
+            vl.launch(img, "VM")                             # default: no bypass
+            self.assertNotIn("-BypassLogon", seen["args"])
+            self.assertNotIn("Administrator, Alice", seen["args"])
+
 
 class MountRefusals(unittest.TestCase):
     def setUp(self):

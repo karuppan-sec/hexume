@@ -13,16 +13,18 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QGridLayout, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QGridLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
+                               QVBoxLayout, QWidget)
 
 from ..core.vm import (AimSetup, VmLauncher, aim_driver_installed, hyperv_available, provider_for, vm_name_for)
 from . import theme
 from .widgets import Card, PageHeader, StatusLabel, hbox, label
 from .workers import Task
 
-LAUNCHING = {"driver", "mounting", "mounted", "creating"}
+LAUNCHING = {"driver", "mounting", "mounted", "creating", "bypass"}
 STATE_TEXT = {"driver": "Installing the AIM driver…", "mounting": "Mounting the image…",
               "mounted": "Image mounted, creating the VM…", "creating": "Creating the VM…",
+              "bypass": "Clearing the logon password…",
               "running": "Running", "stopping": "Shutting down…", "stopped": "Stopped"}
 
 
@@ -80,6 +82,15 @@ class VmPage(QWidget):
         self.status = StatusLabel()
         card.add(hbox(label("Memory", "secondary"), self.memory, label("Processors", "secondary"), self.cpus, None,
                       self.status, self.console_btn, self.stop_btn, self.launch_btn, spacing=10))
+        self.bypass = QCheckBox("Bypass Windows logon")
+        self.bypass.setToolTip("Before the VM boots, clear the password of the chosen local account(s) in the write "
+                               "overlay so you can sign in with a blank password. The evidence image is not changed.")
+        self.bypass_accounts = QLineEdit()
+        self.bypass_accounts.setPlaceholderText("all local accounts  (or type account names, comma-separated)")
+        self.bypass_accounts.setClearButtonEnabled(True)
+        self.bypass_accounts.setEnabled(False)
+        self.bypass.toggled.connect(self.bypass_accounts.setEnabled)
+        card.add(hbox(self.bypass, self.bypass_accounts, spacing=10))
         self.detail = label("", "tertiary", wrap=True)
         card.add(self.detail)
         lay.addWidget(card)
@@ -107,8 +118,10 @@ class VmPage(QWidget):
                               "shutdown so its changes can be examined."),
             ("Isolated", "The VM has no network adapter, checkpoints are off, and it is removed again on shut "
                          "down. Nothing it does can reach the network."),
-            ("Logon", "Signing in needs the password of an account on the imaged system. The free edition of "
-                      "Arsenal Image Mounter does not bypass Windows logon."),
+            ("Logon", "Signing in needs the password of an account on the imaged system. Tick <b>Bypass Windows "
+                      "logon</b> to clear a local account's password in the overlay first, so you can sign in with a "
+                      "blank password - the evidence image is not changed. Microsoft- and Azure-AD-linked accounts "
+                      "authenticate online and cannot be bypassed this way."),
             ("First boot", "Windows may detect new hardware or check the disk on first boot. That is expected; "
                            "it only changes the overlay."),
         ):
@@ -217,7 +230,10 @@ class VmPage(QWidget):
             self.status.set("done" if running else ("running" if busy else ""), STATE_TEXT.get(shown, shown))
         else:
             self.status.set("", "")
-        self.detail.setText(st.get("message", "") if shown not in ("", "launching") else "")
+        msg = st.get("message", "") if shown not in ("", "launching") else ""
+        if st.get("bypass") and running:
+            msg = f"{msg}  ·  Logon bypass: {st['bypass']}".lstrip(" ·")
+        self.detail.setText(msg)
         self.detail.setVisible(bool(self.detail.text()))
         self.launch_btn.setVisible(not running and not busy)
         self.launch_btn.setEnabled(bool(can))
@@ -225,6 +241,8 @@ class VmPage(QWidget):
         self.stop_btn.setVisible(running or shown == "mounted" or bool(shown == "failed" and st.get("device")))
         self.memory.setEnabled(not running and not busy)
         self.cpus.setEnabled(not running and not busy)
+        self.bypass.setEnabled(not running and not busy)
+        self.bypass_accounts.setEnabled(self.bypass.isChecked() and not running and not busy)
         self.folder_btn.setVisible(bool(case and (case.root / "vm").exists()))
         text = self._launcher().log_text() if case else ""
         self.logs.setVisible(bool(text))
@@ -263,9 +281,13 @@ class VmPage(QWidget):
         if not launcher:
             return
         name, image = self._vm_name(), self._image()
+        bypass = self.bypass.isChecked()
+        accts = self.bypass_accounts.text().strip()
         self.state.case.log(f"VM LAUNCH '{name}' from {image} (AIM write overlay, no network) "
-                            f"{self.memory.value()} MB, {self.cpus.value()} CPU")
-        self._run("launching", lambda: launcher.launch(image, name, self.memory.value(), self.cpus.value()))
+                            f"{self.memory.value()} MB, {self.cpus.value()} CPU"
+                            + (f"; bypass logon [{accts or 'all local accounts'}]" if bypass else ""))
+        self._run("launching", lambda: launcher.launch(image, name, self.memory.value(), self.cpus.value(),
+                                                       bypass_logon=bypass, bypass_accounts=accts))
 
     def stop(self):
         launcher = self._launcher()
