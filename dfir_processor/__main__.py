@@ -91,8 +91,8 @@ def main() -> int:
                 names = [n for n in (opt3("--accounts") or "").replace(";", ",").split(",") if n.strip()]
                 res = logonbypass.bypass_logon(sam, accounts=names or None, enable="--no-enable" not in args)
                 result = {"ok": True, "changed": res.changed, "cleared": res.cleared, "enabled": res.enabled,
-                          "unchanged": res.unchanged, "clean": res.clean, "warnings": res.warnings,
-                          "accounts": [vars(a) for a in res.accounts]}
+                          "unlocked": res.unlocked, "adjusted": res.adjusted, "unchanged": res.unchanged,
+                          "clean": res.clean, "warnings": res.warnings, "accounts": [vars(a) for a in res.accounts]}
             code = 0
         except Exception as e:                       # noqa: BLE001 - report to the caller as JSON
             result = {"ok": False, "error": f"{type(e).__name__}: {e}"}

@@ -119,9 +119,14 @@ class VmPage(QWidget):
             ("Isolated", "The VM has no network adapter, checkpoints are off, and it is removed again on shut "
                          "down. Nothing it does can reach the network."),
             ("Logon", "Signing in needs the password of an account on the imaged system. Tick <b>Bypass Windows "
-                      "logon</b> to clear a local account's password in the overlay first, so you can sign in with a "
-                      "blank password - the evidence image is not changed. Microsoft- and Azure-AD-linked accounts "
-                      "authenticate online and cannot be bypassed this way."),
+                      "logon</b> to clear a local account's password in the overlay first (and enable it, unlock it, "
+                      "and clear a forced password change), so you can sign in with a blank password at the VM "
+                      "console. The evidence image is not changed - every edit lands in the overlay."),
+            ("Bypass limits", "Only local, password accounts signing in at the console are covered: Microsoft / Entra "
+                              "(Azure AD), Windows Hello / PIN, and BitLocker-locked images are not, and a blank "
+                              "password is refused for Remote Desktop. Clearing a password also breaks that account's "
+                              "encrypted data (EFS files, saved Credential Manager and browser passwords) once it is "
+                              "used - again only inside the booted overlay, never the evidence."),
             ("First boot", "Windows may detect new hardware or check the disk on first boot. That is expected; "
                            "it only changes the overlay."),
         ):

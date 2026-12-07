@@ -210,7 +210,13 @@ try {
             $j = $null
             try { $j = Get-Content -Raw -LiteralPath $bypassStatus -ErrorAction Stop | ConvertFrom-Json } catch {}
             if ($j -and $j.ok) {
-                $info.bypass = if ($j.changed) { 'password cleared for ' + ((@($j.cleared)) -join ', ') } else { 'no local account changed' }
+                $parts = @()
+                if ($j.cleared)  { $parts += ('password cleared: ' + ((@($j.cleared))  -join ', ')) }
+                if ($j.enabled)  { $parts += ('enabled: '          + ((@($j.enabled))  -join ', ')) }
+                if ($j.unlocked) { $parts += ('unlocked: '         + ((@($j.unlocked)) -join ', ')) }
+                if ($j.adjusted) { $parts += ('adjusted: '         + ((@($j.adjusted)) -join '; ')) }
+                $info.bypass = if ($parts.Count) { $parts -join ' | ' } else { 'no local account changed' }
+                foreach ($a in @($j.adjusted)) { if ($a) { Log ('   + ' + $a) } }
                 foreach ($w in @($j.warnings)) { if ($w) { Log ('   ! ' + $w) } }
             } else {
                 $info.bypass = 'failed'

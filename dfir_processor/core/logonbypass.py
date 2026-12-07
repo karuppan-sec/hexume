@@ -14,21 +14,36 @@ uses:
     account's ``V`` value are set to zero, so Windows finds no stored hash
     and accepts an empty password at an interactive (console) logon. The
     hash bytes are never decrypted, so the SYSKEY and the SYSTEM hive are
-    not needed.
-  * **Enable the account.** The ``ACB_DISABLED`` bit in the account's ``F``
-    value is cleared, so a disabled account - such as the built-in
-    Administrator - can sign in.
+    not needed, and the scheme change on Windows 10/11 (AES-encrypted
+    hashes) does not matter - clearing works regardless.
+  * **Open the account for sign-in** (in the ``F`` value). We clear
+    ``ACB_DISABLED`` (enable), clear ``ACB_AUTOLOCK`` and zero the
+    bad-password count (unlock), set ``ACB_PWNOEXP`` so password age cannot
+    force a change, write a current timestamp into ``pwdLastSet`` when it is
+    0 (that 0 is how "must change password at next logon" is stored), and
+    push a past ``accountExpires`` out to "never". This mirrors chntpw's
+    enable/unlock recipe plus the forced-change fix, so an enabled account
+    actually reaches the desktop instead of stalling at a change-password or
+    locked-out screen.
 
 Both are edits *inside* the existing binary values: the values keep their
 length, so the hive's cell structure is untouched and nothing is
-reallocated. Only the first 0x200 bytes of the hive carry a checksum and
-they are not changed, so the edit needs no checksum fix-up.
+reallocated. The base-block checksum (first 0x200 bytes) covers only the
+header, not the value data we change, so no checksum fix-up is needed.
 
-Limitations: only local accounts stored in the SAM can be bypassed.
-Microsoft-account- and Azure-AD-linked accounts authenticate online and
-cannot be signed into offline. A hive from a system that was not shut down
-cleanly may still have pending transaction logs; such a hive is reported as
-"not clean" so the caller can warn.
+Limitations:
+  * Only local, password-based accounts signing in at the VM *console* are
+    covered. Microsoft / Entra (Azure AD) accounts, Windows Hello / PIN
+    (passwordless) accounts and Protected Users members cannot be bypassed
+    this way, and a blank password is refused for RDP / remote logon by
+    default policy.
+  * Clearing a password is **destructive to that account's DPAPI chain**:
+    once the account is used, its EFS-encrypted files, Credential Manager
+    entries and saved browser passwords become unrecoverable. This happens
+    only inside the booted overlay, never to the evidence image.
+  * A hive that was not cleanly closed (dirty: sequence-number or checksum
+    mismatch) can have the edit reverted by transaction-log replay at boot;
+    such a hive is reported as not clean so the caller can warn.
 """
 
 from __future__ import annotations
@@ -41,6 +56,7 @@ from pathlib import Path
 HBIN_BASE = 0x1000             # first hive bin; cell offsets are relative to here
 REGF_ROOT_OFS = 0x24           # u32: offset of the root key cell
 REGF_SEQ1, REGF_SEQ2 = 0x04, 0x08   # primary / secondary sequence numbers
+REGF_CHECKSUM = 0x1FC          # u32: XOR of the base-block header DWORDs (0x00..0x1FB)
 
 NK_SIG = b"nk"
 VK_SIG = b"vk"
@@ -73,9 +89,19 @@ V_NAME_OFS, V_NAME_LEN = 0x0C, 0x10        # account name (UTF-16LE)
 V_LM_LEN = 0xA0                            # length of the LM hash entry
 V_NT_LEN = 0xAC                            # length of the NT hash entry
 
-# The account's "F" value holds the account-control bits as a u16.
-F_ACB = 0x38
+# The account's "F" value (0x50-byte fixed record). Offsets relative to its
+# start. The account-control bits are a u16 at 0x38 (chntpw writes it as a u16;
+# all the bits we touch are in the low word). The two FILETIMEs are labelled per
+# the forensic consensus (dissect.target / winreg-kb), not chntpw's struct, whose
+# timestamp names at these offsets are known to be mislabelled.
+F_ACB = 0x38                   # u16 account-control (ACB) bits
+F_PWD_LAST_SET = 0x18          # FILETIME; 0 == "must change password at next logon"
+F_ACCOUNT_EXPIRES = 0x20       # FILETIME; 0 or FILETIME_NEVER == never expires
+F_FAILED_COUNT = 0x40          # u16 bad-password count (drives lockout vs policy)
 ACB_DISABLED = 0x0001
+ACB_PWNOEXP = 0x0200           # password never expires
+ACB_AUTOLOCK = 0x0400          # account auto-locked
+FILETIME_NEVER = 0x7FFFFFFFFFFFFFFF
 
 USERS_PATH = ("SAM", "Domains", "Account", "Users")
 
@@ -86,6 +112,30 @@ def _u16(buf, off: int) -> int:
 
 def _u32(buf, off: int) -> int:
     return struct.unpack_from("<I", buf, off)[0]
+
+
+def _u64(buf, off: int) -> int:
+    return struct.unpack_from("<Q", buf, off)[0]
+
+
+def now_filetime() -> int:
+    """Current time as a Windows FILETIME (100-ns ticks since 1601-01-01 UTC)."""
+    import time
+    return int((time.time() + 11644473600) * 10_000_000)
+
+
+def base_block_checksum(data) -> int:
+    """XOR-32 of the base-block header DWORDs (0x00..0x1FB), with the two reserved
+    results normalised the way Windows does."""
+    cs = 0
+    for off in range(0, REGF_CHECKSUM, 4):
+        cs ^= _u32(data, off)
+    cs &= 0xFFFFFFFF
+    if cs == 0:
+        return 1
+    if cs == 0xFFFFFFFF:
+        return 0xFFFFFFFE
+    return cs
 
 
 # -- pure value edits (unit-tested without a hive) -----------------------------
@@ -122,6 +172,45 @@ def is_disabled(f: bytes) -> bool:
     return len(f) >= F_ACB + 2 and bool(_u16(f, F_ACB) & ACB_DISABLED)
 
 
+def harden_f(f: bytes, now: int) -> tuple[bytes, dict]:
+    """Return (new F value, what changed) after opening the account for sign-in:
+    enable + unlock, stop password expiry, and clear a "must change at next logon"
+    or past-expiry block. Every edit is the same length, so the value does not move.
+
+    chntpw's enable/unlock recipe is: acb |= ACB_PWNOEXP; acb &= ~ACB_DISABLED;
+    acb &= ~ACB_AUTOLOCK; failedcnt = 0. We add the pwdLastSet and accountExpires
+    fixes it omits. `now` is a Windows FILETIME (see :func:`now_filetime`)."""
+    info = {"enabled": False, "unlocked": False, "pwnoexp_set": False,
+            "failed_cleared": 0, "must_change_cleared": False, "expiry_cleared": False}
+    if len(f) < F_ACB + 2:
+        return bytes(f), info
+    b = bytearray(f)
+    acb = _u16(b, F_ACB)
+    if acb & ACB_DISABLED:
+        acb &= ~ACB_DISABLED
+        info["enabled"] = True
+    if acb & ACB_AUTOLOCK:
+        acb &= ~ACB_AUTOLOCK
+        info["unlocked"] = True
+    if not acb & ACB_PWNOEXP:
+        acb |= ACB_PWNOEXP
+        info["pwnoexp_set"] = True
+    struct.pack_into("<H", b, F_ACB, acb & 0xFFFF)
+    if len(b) >= F_FAILED_COUNT + 2 and _u16(b, F_FAILED_COUNT):
+        info["failed_cleared"] = _u16(b, F_FAILED_COUNT)
+        struct.pack_into("<H", b, F_FAILED_COUNT, 0)
+        info["unlocked"] = True
+    if len(b) >= F_PWD_LAST_SET + 8 and _u64(b, F_PWD_LAST_SET) == 0:   # must change at next logon
+        struct.pack_into("<Q", b, F_PWD_LAST_SET, now)
+        info["must_change_cleared"] = True
+    if len(b) >= F_ACCOUNT_EXPIRES + 8:                                 # account expired in the past
+        ae = _u64(b, F_ACCOUNT_EXPIRES)
+        if ae not in (0, FILETIME_NEVER) and ae < now:
+            struct.pack_into("<Q", b, F_ACCOUNT_EXPIRES, FILETIME_NEVER)
+            info["expiry_cleared"] = True
+    return bytes(b), info
+
+
 def account_name(v: bytes) -> str:
     """Account name read from the header of a "V" value."""
     if len(v) < V_HEADER:
@@ -155,8 +244,11 @@ class Hive:
 
     @property
     def clean(self) -> bool:
-        """A cleanly closed hive has matching sequence numbers (no pending log)."""
-        return _u32(self.data, REGF_SEQ1) == _u32(self.data, REGF_SEQ2)
+        """A cleanly closed hive has matching sequence numbers and a valid
+        base-block checksum. A dirty hive may have pending transaction logs that
+        Windows replays at boot, which could revert an in-place edit."""
+        return (_u32(self.data, REGF_SEQ1) == _u32(self.data, REGF_SEQ2)
+                and _u32(self.data, REGF_CHECKSUM) == base_block_checksum(self.data))
 
     def _record(self, cell_ofs: int) -> int:
         """File offset of a cell's record (just past its 4-byte size field)."""
@@ -265,14 +357,16 @@ class Account:
 class BypassResult:
     cleared: list[str] = field(default_factory=list)      # password blanked
     enabled: list[str] = field(default_factory=list)      # account re-enabled
-    unchanged: list[str] = field(default_factory=list)    # already open
+    unlocked: list[str] = field(default_factory=list)     # lockout / failed-count cleared
+    adjusted: list[str] = field(default_factory=list)     # "name: detail" for must-change / expiry fixes
+    unchanged: list[str] = field(default_factory=list)    # already open, nothing to do
     accounts: list[Account] = field(default_factory=list)  # every local account seen
     clean: bool = True
     warnings: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
-        return bool(self.cleared or self.enabled)
+        return bool(self.cleared or self.enabled or self.unlocked or self.adjusted)
 
 
 def _read_accounts(hive: Hive) -> list[tuple[int, int, Account, tuple[int, int], tuple[int, int] | None]]:
@@ -303,16 +397,21 @@ def _match(acct: Account, wanted: list[str] | None) -> bool:
     return not low or acct.name.lower() in low or str(acct.rid) in low
 
 
-def bypass_logon(sam_path: str | Path, accounts: list[str] | None = None, enable: bool = True) -> BypassResult:
-    """Clear the password (and optionally enable) the chosen local accounts in
-    the SAM hive, writing the hive back in place. Pass ``accounts=None`` (or an
-    empty list) to apply to every local account."""
+def bypass_logon(sam_path: str | Path, accounts: list[str] | None = None, enable: bool = True,
+                 now: int | None = None) -> BypassResult:
+    """Clear the password of the chosen local accounts in the SAM hive and, unless
+    ``enable`` is False, open each for sign-in (enable, unlock, stop expiry, clear a
+    "must change at next logon" block). Writes the hive back in place. Pass
+    ``accounts=None`` (or an empty list) for every local account. ``now`` overrides
+    the timestamp written into pwdLastSet (a Windows FILETIME); defaults to now."""
     path = Path(sam_path)
     hive = Hive.load(path)
     res = BypassResult(clean=hive.clean)
+    nowft = now if now is not None else now_filetime()
     if not hive.clean:
-        res.warnings.append("The SAM hive was not closed cleanly (pending transaction log); "
-                            "the system may not have been shut down before imaging.")
+        res.warnings.append("The SAM hive was not cleanly closed (dirty: sequence-number or checksum mismatch). "
+                            "Windows may replay its transaction logs (SAM.LOG1/LOG2) at boot and revert this change. "
+                            "For a reliable bypass, image the system after a full shutdown, not Fast Startup / sleep.")
     rows = _read_accounts(hive)
     res.accounts = [r[2] for r in rows]
     targeted = [r for r in rows if _match(r[2], accounts)]
@@ -328,19 +427,31 @@ def bypass_logon(sam_path: str | Path, accounts: list[str] | None = None, enable
     edits: list[tuple[int, bytes]] = []        # (file offset, replacement bytes), all same-length
     for _rid, _nk, acct, v_ol, f_ol in targeted:
         new_v, v_changed = blank_password(hive.value_bytes(v_ol))
+        info = {"enabled": False, "unlocked": False, "must_change_cleared": False,
+                "expiry_cleared": False, "failed_cleared": 0, "pwnoexp_set": False}
+        new_f = None
+        if enable and f_ol is not None:
+            new_f, info = harden_f(hive.value_bytes(f_ol), nowft)
+        # "password never expires" on its own is not worth touching an account for: apply it only
+        # alongside a real change, so we never write to (or under-report) an account that needs nothing.
+        meaningful_f = info["enabled"] or info["unlocked"] or info["must_change_cleared"] or info["expiry_cleared"]
+        if not (v_changed or meaningful_f):
+            res.unchanged.append(acct.name)
+            continue
         if v_changed:
             edits.append((v_ol[0], new_v))
-        f_changed = False
-        if enable and f_ol is not None:
-            new_f, f_changed = enable_account(hive.value_bytes(f_ol))
-            if f_changed:
-                edits.append((f_ol[0], new_f))
-        if v_changed:
             res.cleared.append(acct.name)
-        if f_changed:
+        if new_f is not None and new_f != hive.value_bytes(f_ol):
+            edits.append((f_ol[0], new_f))         # carries ACB_PWNOEXP too, but only with a real change
+        if info["enabled"]:
             res.enabled.append(acct.name)
-        if not v_changed and not f_changed:
-            res.unchanged.append(acct.name)
+        if info["unlocked"]:
+            detail = f" (cleared {info['failed_cleared']} failed logons)" if info["failed_cleared"] else ""
+            res.unlocked.append(acct.name + detail)
+        if info["must_change_cleared"]:
+            res.adjusted.append(f"{acct.name}: cleared must-change-at-next-logon")
+        if info["expiry_cleared"]:
+            res.adjusted.append(f"{acct.name}: cleared past account expiry")
 
     if edits:
         # Edit in place: every change is inside an existing value and keeps its
