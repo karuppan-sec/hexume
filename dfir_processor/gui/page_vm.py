@@ -13,13 +13,16 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QGridLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from ..core.vm import (AimSetup, VmLauncher, aim_driver_installed, hyperv_available, provider_for, vm_name_for)
 from . import theme
 from .widgets import Card, PageHeader, StatusLabel, hbox, label
 from .workers import Task
+
+BYPASS_OFF = "Don't bypass - sign in with the real password"
+BYPASS_ALL = "All local accounts"
 
 LAUNCHING = {"driver", "mounting", "mounted", "creating", "bypass"}
 STATE_TEXT = {"driver": "Installing the AIM driver…", "mounting": "Mounting the image…",
@@ -82,15 +85,18 @@ class VmPage(QWidget):
         self.status = StatusLabel()
         card.add(hbox(label("Memory", "secondary"), self.memory, label("Processors", "secondary"), self.cpus, None,
                       self.status, self.console_btn, self.stop_btn, self.launch_btn, spacing=10))
-        self.bypass = QCheckBox("Bypass Windows logon")
-        self.bypass.setToolTip("Before the VM boots, clear the password of the chosen local account(s) in the write "
-                               "overlay so you can sign in with a blank password. The evidence image is not changed.")
-        self.bypass_accounts = QLineEdit()
-        self.bypass_accounts.setPlaceholderText("all local accounts  (or type account names, comma-separated)")
-        self.bypass_accounts.setClearButtonEnabled(True)
-        self.bypass_accounts.setEnabled(False)
-        self.bypass.toggled.connect(self.bypass_accounts.setEnabled)
-        card.add(hbox(self.bypass, self.bypass_accounts, spacing=10))
+        self.bypass_accounts = QComboBox()
+        self.bypass_accounts.setEditable(True)
+        self.bypass_accounts.setInsertPolicy(QComboBox.NoInsert)
+        self.bypass_accounts.setMinimumWidth(360)
+        self.bypass_accounts.lineEdit().setPlaceholderText("pick an account, or type names comma-separated")
+        self.bypass_accounts.setToolTip(
+            "Before the VM boots, clear the password of the chosen local account(s) in the write overlay so you can "
+            "sign in with a blank password at the VM console - and enable, unlock and un-expire that account. Pick "
+            f"“{BYPASS_ALL}”, choose a name, or type names comma-separated; leave it on "
+            f"“{BYPASS_OFF}” to sign in normally. The evidence image is never changed.")
+        self._fill_bypass_accounts()
+        card.add(hbox(label("Bypass Windows logon", "secondary"), self.bypass_accounts, spacing=10))
         self.detail = label("", "tertiary", wrap=True)
         card.add(self.detail)
         lay.addWidget(card)
@@ -118,10 +124,11 @@ class VmPage(QWidget):
                               "shutdown so its changes can be examined."),
             ("Isolated", "The VM has no network adapter, checkpoints are off, and it is removed again on shut "
                          "down. Nothing it does can reach the network."),
-            ("Logon", "Signing in needs the password of an account on the imaged system. Tick <b>Bypass Windows "
-                      "logon</b> to clear a local account's password in the overlay first (and enable it, unlock it, "
-                      "and clear a forced password change), so you can sign in with a blank password at the VM "
-                      "console. The evidence image is not changed - every edit lands in the overlay."),
+            ("Logon", "Signing in needs the password of an account on the imaged system. Set <b>Bypass Windows "
+                      "logon</b> to an account - or <i>All local accounts</i> - to clear its password in the overlay "
+                      "first (and enable it, unlock it, and clear a forced password change), so you can sign in with a "
+                      "blank password at the VM console. Starting a bypass boot resets the overlay to the image as "
+                      "acquired. The evidence image is not changed - every edit lands in the overlay."),
             ("Bypass limits", "Only local, password accounts signing in at the console are covered: Microsoft / Entra "
                               "(Azure AD), Windows Hello / PIN, and BitLocker-locked images are not, and a blank "
                               "password is refused for Remote Desktop. Clearing a password also breaks that account's "
@@ -157,6 +164,9 @@ class VmPage(QWidget):
         self.console_btn.clicked.connect(self.open_console)
         self.folder_btn.clicked.connect(self._open_folder)
         state.caseChanged.connect(self.refresh)
+        state.caseChanged.connect(self._fill_bypass_accounts)
+        if hasattr(state, "dataChanged"):
+            state.dataChanged.connect(self._fill_bypass_accounts)
         self.refresh()
 
     # ---------------------------------------------------------------------------
@@ -173,6 +183,25 @@ class VmPage(QWidget):
 
     def _image(self) -> Path:
         return Path(self.state.case.info.image_path)
+
+    def _local_accounts(self) -> list[str]:
+        """Local account names found in the case, for the bypass picker (same source as Mimir's user list)."""
+        case = self.state.case
+        if not case:
+            return []
+        try:
+            from ..core import mimir
+            return [u["user"] for u in mimir.users(case) if not u["system"] and u["user"]]
+        except Exception:
+            return []
+
+    def _fill_bypass_accounts(self):
+        cur = self.bypass_accounts.currentText() if self.bypass_accounts.count() else BYPASS_OFF
+        self.bypass_accounts.blockSignals(True)
+        self.bypass_accounts.clear()
+        self.bypass_accounts.addItems([BYPASS_OFF, BYPASS_ALL] + self._local_accounts())
+        self.bypass_accounts.setCurrentText(cur or BYPASS_OFF)
+        self.bypass_accounts.blockSignals(False)
 
     def _req(self, row: int, ok: bool | None, title: str, text: str):
         color = theme.SUCCESS if ok else (theme.WARNING if ok is None else theme.DANGER)
@@ -247,8 +276,7 @@ class VmPage(QWidget):
         self.stop_btn.setVisible(running or shown == "mounted" or bool(shown == "failed" and st.get("device")))
         self.memory.setEnabled(not running and not busy)
         self.cpus.setEnabled(not running and not busy)
-        self.bypass.setEnabled(not running and not busy)
-        self.bypass_accounts.setEnabled(self.bypass.isChecked() and not running and not busy)
+        self.bypass_accounts.setEnabled(not running and not busy)
         self.folder_btn.setVisible(bool(case and (case.root / "vm").exists()))
         text = self._launcher().log_text() if case else ""
         self.logs.setVisible(bool(text))
@@ -287,8 +315,9 @@ class VmPage(QWidget):
         if not launcher:
             return
         name, image = self._vm_name(), self._image()
-        bypass = self.bypass.isChecked()
-        accts = self.bypass_accounts.text().strip()
+        choice = self.bypass_accounts.currentText().strip()
+        bypass = choice not in ("", BYPASS_OFF)
+        accts = "" if choice == BYPASS_ALL else (choice if bypass else "")
         self.state.case.log(f"VM LAUNCH '{name}' from {image} (AIM write overlay, no network) "
                             f"{self.memory.value()} MB, {self.cpus.value()} CPU"
                             + (f"; bypass logon [{accts or 'all local accounts'}]" if bypass else ""))

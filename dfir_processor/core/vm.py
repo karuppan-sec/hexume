@@ -229,6 +229,7 @@ try {
                 $info.bypass = if ($parts.Count) { $parts -join ' | ' } else { 'no local account changed' }
                 foreach ($a in @($j.adjusted)) { if ($a) { Log ('   + ' + $a) } }
                 foreach ($w in @($j.warnings)) { if ($w) { Log ('   ! ' + $w) } }
+                if (@($j.warnings).Count) { $info.bypass = $info.bypass + '  (! ' + ((@($j.warnings)) -join '; ') + ')' }
             } else {
                 $info.bypass = 'failed'
                 Log ('   logon bypass error: ' + $(if ($j -and $j.error) { $j.error } else { 'no result from the bypass helper' }))
@@ -379,6 +380,11 @@ class VmLauncher:
             return False, "libewf.dll not found for E01 images - use a current Arsenal Image Mounter download (3.13 or newer)"
         script = self._write("launch.ps1", LAUNCH_PS1)
         overlay = self.dir / f"{Path(image).name}.writeoverlay.diff"
+        if bypass_logon:
+            # Start from the image as acquired: a stale overlay from an earlier boot holds a
+            # already-booted (dirty) SAM, and the password edit would then be fighting Windows'
+            # transaction-log replay. A fresh overlay makes the edit land on the pristine hive.
+            overlay.unlink(missing_ok=True)
         self.status_file.unlink(missing_ok=True)
         self_exe, self_args = self._self_invocation()
         args = [("-AimCli", self.aim.cli), ("-AimLl", self.aim.ll or ""), ("-DriverDir", self.aim.driver_dir or ""),
