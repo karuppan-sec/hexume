@@ -57,7 +57,7 @@ palette matches Hexume Imager's).
    | Execution | Prefetch (PECmd), Amcache (AmcacheParser), ShimCache (AppCompatCacheParser), RecentFileCache, SRUM (SrumECmd) |
    | Registry | RECmd with the Kroll batch file |
    | User activity | ShellBags (SBECmd), LNK (LECmd), jump lists (JLECmd), Timeline (WxTCmd), Recycle Bin (RBCmd) |
-   | Event logs | EvtxECmd with its maps |
+   | Event logs | EvtxECmd with its maps; classic XP / 2003 `.evt` logs with dissect.eventlog |
    | Browsers | SQLECmd (hunt mode) |
 
    The **Process** page shows one short status per module, coloured by what the investigator has to do:
@@ -157,9 +157,9 @@ EZ tools are not bundled. Download them with `Get-ZimmermanTools.ps1` from
 - `-NetVersion 10`: all tools, needs the .NET 10 runtime.
 
 For **Virtual Machine**, download the Arsenal Image Mounter CLI (aim_cli) and choose its folder under **Settings**
-(or place it in `third_party\aim\cli` for development, or an `aim` folder next to the exe). For E01
-images put `libewf.dll`, `zlib.dll` and `bzip2.dll` next to `aim_cli.exe`; AIM does not search its `lib\x64`
-folder. Hyper-V must be enabled.
+(or place it in `third_party\aim\cli` for development, or an `aim` folder next to the exe). AIM 3.13 and
+newer include libewf for E01 images (`runtimes\win-x64\native`, found by aim_cli itself); for older AIM put
+`libewf.dll`, `zlib.dll` and `bzip2.dll` next to `aim_cli.exe`. Hyper-V must be enabled.
 
 ## Packaging (Windows exe)
 

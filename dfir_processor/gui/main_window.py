@@ -217,7 +217,8 @@ class MainWindow(QMainWindow):
         case = self.state.case
         for i in range(self.nav.count()):
             it = self.nav.item(i)
-            if it.data(Qt.UserRole) != "settings":
+            # Settings works without a case; Overview then leads back to the start page (new / open case)
+            if it.data(Qt.UserRole) not in ("settings", "overview"):
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if case else Qt.NoItemFlags)
         self.close_btn.setVisible(bool(case))
         self._show_integrity()

@@ -206,7 +206,8 @@ class VmPage(QWidget):
         elif not exists:
             ev_ok, ev_text = False, f"The image is not available at {image}."
         elif provider == "LibEwf" and not aim.ewf:
-            ev_ok, ev_text = False, "libewf.dll, zlib.dll and bzip2.dll must be next to aim_cli.exe for E01 images."
+            ev_ok, ev_text = False, ("libewf.dll was not found in the AIM folder. Use a current Arsenal "
+                                     "Image Mounter download (3.13 or newer), which includes it.")
         else:
             ev_ok, ev_text = True, f"{image.name} - mounted with the {provider} provider."
         self._req(3, ev_ok, "Evidence", ev_text)

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QFileDialog, QGridLayout, QLineEdit, QPushButton,
 
 from ..core import applog
 from ..core.eztools import TOOLS
-from ..core.vm import AimSetup
+from ..core.vm import AimSetup, aim_driver_installed, ewf_dll
 from . import theme
 from .widgets import Card, PageHeader, Toggle, hbox, label
 
@@ -49,7 +49,7 @@ class SettingsPage(QWidget):
         aim = Card("Arsenal Image Mounter")
         aim.add(label("Used by Virtual Machine to boot disk images in Hyper-V. Download the free command-line "
                       "tools (aim_cli) from Arsenal Recon, unpack them, and choose the folder that contains "
-                      "aim_cli.exe. For E01 images, libewf.dll, zlib.dll and bzip2.dll must be in the same folder as aim_cli.exe.", "secondary",
+                      "aim_cli.exe. AIM 3.13 and newer include libewf for E01 images.", "secondary",
                       wrap=True))
         self.aim_folder = QLineEdit(state.aim_folder)
         self.aim_folder.setPlaceholderText("Folder containing aim_cli.exe (leave empty to use the built-in search)")
@@ -129,8 +129,11 @@ class SettingsPage(QWidget):
     def _refresh_aim(self):
         a = AimSetup.discover(self.state.aim_folder)
         if a.cli:
+            ewf = ewf_dll(a.cli)
+            driver = "installed" if aim_driver_installed() else (f"setup files in {a.driver_dir}" if a.driver_dir
+                                                                  else "not installed, no setup files found")
             parts = [f"<span style='color:{theme.SUCCESS}'>●</span>&nbsp; aim_cli: {a.cli}",
-                     f"driver setup: {a.driver_dir or 'not found'}", f"libewf (E01): {'yes' if a.ewf else 'missing'}"]
+                     f"driver: {driver}", f"libewf (E01): {ewf or 'missing'}"]
             self.aim_status.setText("<br>".join(parts))
         else:
             self.aim_status.setText(f"<span style='color:{theme.TERTIARY}'>○</span>&nbsp; aim_cli.exe not found")

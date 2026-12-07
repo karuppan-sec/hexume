@@ -71,9 +71,20 @@ class AimSetup:
             if s.cli:
                 break
         if s.cli:
-            base = s.cli.parent
-            s.ewf = (base / "libewf.dll").exists()        # must sit next to aim_cli.exe (its lib/x64 folder is not searched)
+            s.ewf = ewf_dll(s.cli) is not None
         return s
+
+
+def ewf_dll(cli: Path) -> Path | None:
+    """libewf.dll that aim_cli will load: AIM 3.13+ ships it in runtimes\\win-<arch>\\native and lists it in
+    aim_cli.deps.json, so the .NET host finds it there; older AIM needed it next to aim_cli.exe."""
+    base = Path(cli).parent
+    arch = {"AMD64": "x64", "ARM64": "arm64", "X86": "x86"}.get(
+        os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64"), "x64")
+    for p in (base / "libewf.dll", base / "runtimes" / f"win-{arch}" / "native" / "libewf.dll"):
+        if p.is_file():
+            return p
+    return None
 
 
 def _service_exists(name: str) -> bool:
@@ -365,7 +376,7 @@ class VmLauncher:
         if not self.aim.cli:
             return False, "aim_cli.exe not found - set the Arsenal Image Mounter folder in Settings"
         if provider == "LibEwf" and not self.aim.ewf:
-            return False, "libewf.dll (with zlib.dll and bzip2.dll) must be next to aim_cli.exe for E01 images"
+            return False, "libewf.dll not found for E01 images - use a current Arsenal Image Mounter download (3.13 or newer)"
         script = self._write("launch.ps1", LAUNCH_PS1)
         overlay = self.dir / f"{Path(image).name}.writeoverlay.diff"
         self.status_file.unlink(missing_ok=True)

@@ -96,7 +96,7 @@ def _rows(case, table: str, cols: list[str], where: str = "", params: tuple = ()
 # channel (lower case) -> event ids that matter; everything else is left out (noise)
 EVTX_KEEP = {
     "security": {4624, 4625, 4634, 4647, 4648, 4688, 4697, 4698, 4720, 4722, 4724, 4728, 4732, 4756, 4740, 4778, 4779,
-                 1102},
+                 1102} | {528, 540, 538, 551, 529, 624, 592, 517},
     "system": {7045, 104},
     "microsoft-windows-powershell/operational": {4104},
     "microsoft-windows-terminalservices-localsessionmanager/operational": {21, 22, 23, 24, 25},
@@ -108,6 +108,19 @@ EVTX_KEEP = {
     "microsoft-windows-kernel-pnp/configuration": {400, 410},
     "microsoft-windows-sysmon/operational": {1, 11},
 }
+# Windows XP / 2003 Security events (classic .evt logs, see core/classic_evt.py) -> the modern event read the same
+# way. classic_evt names their insertion strings like the modern fields (TargetUserName, LogonType, IpAddress ...),
+# so one code path serves both; the fact keeps its own knowledge-base entry (evtx.security.528 ...).
+XP_SECURITY = {528: 4624, 540: 4624, 538: 4634, 551: 4647, 529: 4625, 624: 4720, 592: 4688, 517: 1102}
+XP_LOGON_ID = re.compile(r"^\(\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*\)$", re.I)
+
+
+def logon_id(value: str) -> str:
+    """XP writes logon IDs as "(0x0,0x3E7)" (high, low); modern logs as "0x3e7". Both -> "0x3e7"."""
+    m = XP_LOGON_ID.match((value or "").strip())
+    return hex((int(m[1], 16) << 32) | int(m[2], 16)) if m else value
+
+
 PS_SUSPICIOUS = re.compile(
     r"iex\b|invoke-expression|downloadstring|downloadfile|net\.webclient|invoke-webrequest|\biwr\b|start-bitstransfer|"
     r"frombase64string|-enc(odedcommand)?\b|bypass|-w(indowstyle)?\s+hidden|mimikatz|add-mppreference|"
@@ -167,6 +180,7 @@ def evtx_events(case, t: dict) -> Iterator[Event]:
         p = payload_fields(get("Payload"))
         e = _evtx_one(ch, eid, ts, p, get, t, rowid)
         if e:
+            e.logon_id = logon_id(e.logon_id)
             e.details.setdefault("event_id", eid)
             e.details.setdefault("channel", get("Channel"))
             yield e
@@ -198,6 +212,7 @@ def _evtx_one(ch, eid, ts, p, get, t, rowid) -> Event | None:
         return p.get(name) or fallback
 
     if ch == "security":
+        eid = XP_SECURITY.get(eid, eid)                   # an XP event reads like its modern counterpart
         if eid in (4624, 4625, 4634, 4647):
             account = pv("TargetUserName") and f"{pv('TargetDomainName')}\\{pv('TargetUserName')}"
             account = account or get("PayloadData1") or (get("UserName") if eid == 4647 else "")
@@ -472,7 +487,7 @@ def registry_events(case, t: dict) -> Iterator[Event]:
         return
     wanted = ("UserAssist", "Background Activity Moderator (BAM)", "Desktop Activity Moderator (DAM)", "RunMRU",
               "Run (NTUSER)", "Run (SYSTEM)", "Run (Group Policy)", "RunOnce (NTUSER)", "RunOnce (SYSTEM)",
-              "Startup Programs")
+              "Startup Programs", "User Accounts (SAM)")
     want = [x for x in (desc, hive, key, vname, vd, vd2, vd3, lw) if x]
     where = f' WHERE "{desc}" IN ({", ".join("?" * len(wanted))})'
     for row in _rows(case, t["table_name"], want, where, wanted):
@@ -504,6 +519,20 @@ def registry_events(case, t: dict) -> Iterator[Event]:
             if not sid:
                 _set_user(e, path_hint=prog)
             yield e
+        elif d == "User Accounts (SAM)":
+            # "Username: Mr. Evil Id: 1003 ..." / "Created: ... Last login: 2004-08-27 15:08:23.47 Last password ..."
+            # The SAM's last interactive logon: on systems without usable event logs (XP .evt) the only logon record.
+            who = re.search(r"Username:\s*(.*?)\s+Id:\s*(\d+)", get(vd))
+            last = re.search(r"Last login:\s*(\d{4}-\d\d-\d\d[ T][\d:.]+)", get(vd2))
+            ts = parse_ts(last.group(1)) if last else None
+            if not who or ts is None:
+                continue
+            name, rid = who.group(1).strip(), who.group(2)
+            e = Event(ts=ts, kb="registry.sam.lastlogon", action="last_logon",
+                      summary=f"Last logon of {name} (SAM, RID {rid})", score=30,
+                      details={"source": "SAM", "rid": rid, "created": (re.search(
+                          r"Created:\s*(\d{4}-\d\d-\d\d[ T][\d:.]+)", get(vd2)) or [None, ""])[1]}, **base)
+            yield _set_user(e, account=name)
         elif d == "RunMRU":
             ts = parse_ts(get(lw))
             cmd = get(vd)

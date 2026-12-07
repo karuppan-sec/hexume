@@ -25,7 +25,8 @@ TITLES = {
     "amcache_drivebinaries": "Amcache - drivers", "amcache_driverpackages": "Amcache - driver packages",
     "appcompatcache": "AppCompatCache", "recmd_batch_kroll_batch_output": "Registry (Kroll batch)",
     "lecmd_output": "LNK files", "automaticdestinations": "Jump lists - automatic",
-    "customdestinations": "Jump lists - custom", "eventlogs": "All event logs", "rbcmd_output": "Recycle Bin",
+    "customdestinations": "Jump lists - custom", "eventlogs": "All event logs",
+    "classiceventlogs": "All classic event logs (.evt)", "rbcmd_output": "Recycle Bin",
     "activity": "Timeline - activity", "activity_packageids": "Timeline - package IDs",
 }
 

@@ -42,6 +42,15 @@ time = "Time the logon was recorded."
 time_kind = "exact"
 who = "named"
 
+[artifact."registry.sam.lastlogon"]
+name = "SAM last logon"
+group = "logons"
+proves = "The local account logged on interactively at this time (its most recent logon)."
+not_proves = "Any earlier logon, how long the session lasted, or logons with a domain or Microsoft account."
+time = "The account's last logon recorded in the SAM hive."
+time_kind = "exact"
+who = "named"
+
 [artifact."evtx.security.4625"]
 name = "Security 4625"
 group = "logons"
@@ -471,11 +480,91 @@ time = "The key was last changed at this time; this entry was added at or before
 time_kind = "at_or_before"
 who = "profile"
 
+# Windows XP / Server 2003 (classic .evt logs). Security auditing was off by default on XP.
+[artifact."evtx.security.528"]
+name = "Security 528 (XP)"
+group = "logons"
+proves = "An account logged on (XP / 2003), with the logon type; type 10 is remote desktop. From XP SP2 the record also names the source address."
+not_proves = "What the account did after logging on."
+time = "Time the logon was recorded."
+time_kind = "exact"
+who = "named"
+needs = "Logon auditing (off by default on XP)."
+
+[artifact."evtx.security.540"]
+name = "Security 540 (XP)"
+group = "logons"
+proves = "An account logged on over the network (XP / 2003: file share, remote tool, ...)."
+not_proves = "What the account did after logging on."
+time = "Time the logon was recorded."
+time_kind = "exact"
+who = "named"
+needs = "Logon auditing (off by default on XP)."
+
+[artifact."evtx.security.538"]
+name = "Security 538 (XP)"
+group = "logons"
+proves = "A logon session ended (XP / 2003)."
+not_proves = "When the person stopped using the computer; XP often writes this late, or not at all."
+time = "Time the session ended."
+time_kind = "exact"
+who = "named"
+needs = "Logon auditing (off by default on XP)."
+
+[artifact."evtx.security.551"]
+name = "Security 551 (XP)"
+group = "logons"
+proves = "The user chose to log off (XP / 2003)."
+not_proves = "That the session ended at this moment; the 538 that follows records the end."
+time = "Time the logoff was started."
+time_kind = "exact"
+who = "named"
+needs = "Logon auditing (off by default on XP)."
+
+[artifact."evtx.security.529"]
+name = "Security 529 (XP)"
+group = "logons"
+proves = "A logon attempt failed with an unknown user name or a bad password (XP / 2003)."
+not_proves = "That the attempt came from the person who owns the account."
+time = "Time the failure was recorded."
+time_kind = "exact"
+who = "named"
+needs = "Failed-logon auditing (off by default on XP)."
+
+[artifact."evtx.security.624"]
+name = "Security 624 (XP)"
+group = "logons"
+proves = "A user account was created (XP / 2003), and by which account."
+not_proves = "That the new account was ever used."
+time = "Time the account was created."
+time_kind = "exact"
+who = "named"
+needs = "Account-management auditing (off by default on XP)."
+
+[artifact."evtx.security.592"]
+name = "Security 592 (XP)"
+group = "execution"
+proves = "A process was started (XP / 2003); XP does not record the command line."
+not_proves = "What the process did after it started."
+time = "Time the process was created."
+time_kind = "exact"
+who = "named"
+needs = "Process-tracking auditing (off by default)."
+
 # ------------------------------------------------------------------ defences & alerts
 [artifact."evtx.security.1102"]
 name = "Security 1102"
 group = "defences"
 proves = "The Security event log was cleared, and by which account."
+not_proves = "What the deleted events contained."
+time = "Time the log was cleared."
+time_kind = "exact"
+who = "named"
+
+[artifact."evtx.security.517"]
+name = "Security 517 (XP)"
+group = "defences"
+proves = "The Security event log was cleared (XP / 2003), and by which account."
 not_proves = "What the deleted events contained."
 time = "Time the log was cleared."
 time_kind = "exact"

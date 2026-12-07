@@ -50,7 +50,8 @@ MODULES: tuple[Module, ...] = (
     Module("jumplists", "Jump lists", "User activity", "JLECmd", ("jumplists",), "Recent items per application"),
     Module("timeline", "Windows Timeline", "User activity", "WxTCmd", ("timeline",), "ActivitiesCache.db"),
     Module("recyclebin", "Recycle Bin", "User activity", "RBCmd", ("recyclebin",), "Deleted files with original paths"),
-    Module("evtx", "Event logs", "Event logs", "EvtxECmd", ("evtx",), "All .evtx logs, normalised with EvtxECmd maps"),
+    Module("evtx", "Event logs", "Event logs", "EvtxECmd", ("evtx", "evt"),
+           "All .evtx logs, normalised with EvtxECmd maps; classic .evt logs (XP / 2003) too"),
     Module("sqlite", "Browsers & SQLite", "Browsers", "SQLECmd", ("browsers", "timeline"),
            "Browser history, downloads, cookies (SQLECmd maps)"),
 )
@@ -131,14 +132,17 @@ class Runner:
             self._proc.kill()
 
     def run_module(self, module: Module, inputs: dict[str, list[Path]], progress: Progress | None = None) -> tuple[bool, str]:
+        out = self.case.ez_output / module.key
+        native = self._native(module, inputs, out)          # parsed in Python, no EZ tool needed
         exe = self.tools.exe(module.tool)
         if exe is None:
+            if native:
+                return True, f"{module.tool}.exe not found - only classic .evt logs were parsed"
             return False, f"{module.tool}.exe not found - set the EZ tools folder in Settings"
-        out = self.case.ez_output / module.key
         out.mkdir(parents=True, exist_ok=True)
         commands = self._commands(module, exe, inputs, out)
         if not commands:
-            return True, "No input artifacts found in this evidence"
+            return True, "" if native else "No input artifacts found in this evidence"
         for i, cmd in enumerate(commands):
             if self.cancel.is_set():
                 return False, "Cancelled"
@@ -148,6 +152,21 @@ class Runner:
             if rc != 0 and not any(out.glob("*.csv")):
                 return False, f"{module.tool} exited with code {rc} (see logs/{module.key}_{i}.log)"
         return True, ""
+
+    def _native(self, module: Module, inputs: dict[str, list[Path]], out: Path) -> bool:
+        """Inputs Hexume parses itself: classic .evt logs (EvtxECmd reads only .evtx). True if any were found."""
+        if module.key != "evtx":
+            return False
+        from .classic_evt import CSV_NAME, write_csv
+        target = out / CSV_NAME
+        evt = [p for p in inputs.get("evt", []) if p.exists()]
+        if not evt:
+            target.unlink(missing_ok=True)            # left over from an earlier run of this case
+            return False
+        self.case.log(f"Parsing {len(evt)} classic event log(s) (.evt)")
+        n = write_csv(evt, target, self.case.log)
+        self.case.log(f"Classic event logs: {n} records")
+        return True
 
     def _run(self, cmd: list[str], module: Module, index: int) -> int:
         log = self.case.logs / f"{module.key}_{index}.log"

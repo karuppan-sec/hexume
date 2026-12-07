@@ -35,13 +35,16 @@ def fmt_ts(ts: float | None) -> str:
 
 # --------------------------------------------------------------------- paths
 _VOLUME = re.compile(r"^\\(?:volume\{[^}]*\}|device\\harddiskvolume\d+|\?\?\\[a-z]:)", re.I)
-_USER_IN_PATH = re.compile(r"\\users\\([^\\]+)\\", re.I)
-NOT_USERS = {"public", "default", "default user", "all users", "administrator.default"}
+_USER_IN_PATH = re.compile(r"\\(?:users|documents and settings)\\([^\\]+)\\", re.I)     # Vista+ / XP and 2003
+NOT_USERS = {"public", "default", "default user", "all users", "administrator.default",
+             "localservice", "networkservice"}                                        # XP service profiles
 
 USER_WRITABLE = re.compile(
     r"\\users\\[^\\]+\\(downloads|desktop|documents|music|pictures|videos|appdata\\local\\temp|appdata\\roaming|"
     r"appdata\\local(?!\\microsoft\\windowsapps))\\|\\users\\public\\|\\windows\\temp\\|\\programdata\\|"
-    r"\\\$recycle\.bin\\|\\perflogs\\", re.I)
+    r"\\\$recycle\.bin\\|\\perflogs\\|"
+    r"\\documents and settings\\[^\\]+\\(desktop|my documents|local settings\\temp|application data|"   # XP / 2003
+    r"local settings\\application data)\\|\\recycler\\", re.I)
 
 
 def path_key(path: str | None) -> str:

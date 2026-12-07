@@ -379,7 +379,8 @@ class ArtifactsPage(QWidget):
             cat = self._group_item(None, category, sum(t["row_count"] or 0 for t in items))
             for t in items:
                 views = groups.get(t["table_name"], [])
-                whole = dict(t, view=None, title=("All event logs" if views else t["title"]))
+                classic = "(.evt)" in (t["title"] or "")          # XP / 2003 logs: a table of their own
+                whole = dict(t, view=None, title=("All event logs" if views and not classic else t["title"]))
                 it = self._leaf(cat, whole, whole["title"], whole["row_count"] or 0)
                 if views:
                     fa = it.font(0)

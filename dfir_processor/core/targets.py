@@ -45,6 +45,7 @@ TARGETS: tuple[Target, ...] = (
     Target("tasks", "Execution", "system", ("Windows/System32/Tasks/**/*", "Windows/Tasks/*")),
     # ---- Event logs --------------------------------------------------------
     Target("evtx", "Event logs", "system", ("Windows/System32/winevt/Logs/*.evtx",)),
+    Target("evt", "Event logs", "system", ("Windows/System32/config/*.evt",)),     # NT / 2000 / XP / 2003
     Target("sum", "Event logs", "system", ("Windows/System32/LogFiles/Sum/*",)),
     # ---- User activity -----------------------------------------------------
     Target("lnk", "User activity", "user", (

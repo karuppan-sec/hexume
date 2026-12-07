@@ -28,7 +28,7 @@ from .kb import ALERTS, LANES
 from .util import is_system_account
 
 log = logging.getLogger("dfir.mimir")
-VERSION = "3"                                                          # 3: RDP only from remote addresses
+VERSION = "5"                  # 3: RDP only from remote addresses; 4: XP profiles, SAM last logon; 5: XP .evt logs
 INFER_KINDS = {"Interactive", "RDP", "Unlock", "Cached interactive"}   # sessions used to infer who did something
 MIN_SCORE = 30                                                         # default noise threshold
 
@@ -460,17 +460,19 @@ def coverage(case: Case) -> list[dict]:
         return ", ".join(sorted(found))
 
     out = []
-    out.append({"label": "Logons", "ok": "evtx" in have and bool(any_kb("evtx.security.46", "evtx.lsm.")),
-                "detail": "Security and session-manager logs" if "evtx" in have
-                else _why_missing(summary, ("evtx",), "Event logs")})
-    out.append(_rdp_coverage(case, have, summary, any_kb("evtx.lsm.", "evtx.rcm.", "evtx.security.46")))
+    logons = any_kb("evtx.security.46", "evtx.security.528", "evtx.security.540", "evtx.lsm.")
+    out.append({"label": "Logons", "ok": "evtx" in have and bool(logons),
+                "detail": ("Security and session-manager logs" if logons
+                           else "no logon events in the logs (logon auditing off, or the Security log is empty)")
+                if "evtx" in have else _why_missing(summary, ("evtx",), "Event logs")})
+    out.append(_rdp_coverage(case, have, summary, any_kb("evtx.lsm.", "evtx.rcm.", "evtx.security.46", "evtx.security.528")))
     exec_src = names("prefetch.", "amcache.", "registry.bam", "registry.userassist", "evtx.security.4688",
-                     "evtx.sysmon.1")
+                     "evtx.security.592", "evtx.sysmon.1")
     out.append({"label": "Execution", "ok": bool(exec_src),
                 "detail": exec_src or _why_missing(summary, ("prefetch", "amcache", "registry"), "Prefetch, Amcache, BAM")})
-    proc = any_kb("evtx.security.4688", "evtx.sysmon.1")
+    proc = any_kb("evtx.security.4688", "evtx.security.592", "evtx.sysmon.1")
     out.append({"label": "Process creation", "ok": bool(proc),
-                "detail": "Security 4688 / Sysmon" if proc else
+                "detail": "Security 4688 (592 on XP) / Sysmon" if proc else
                 ("4688 not audited and no Sysmon" if "evtx" in have else _why_missing(summary, ("evtx",), "Event logs"))})
     files = any_kb("lnk.", "jumplist.")
     out.append({"label": "Files opened", "ok": bool(files),

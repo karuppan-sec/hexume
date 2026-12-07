@@ -22,6 +22,35 @@ class Helpers(unittest.TestCase):
         self.assertEqual(user_from_path("C:\\Users\\Public\\x.exe"), "")
         self.assertFalse(user_writable("C:\\Windows\\System32\\svchost.exe"))
 
+    def test_xp_profiles(self):
+        p = "C:\\Documents and Settings\\Mr. Evil\\Desktop\\tool.exe"
+        self.assertEqual(user_from_path(p), "mr. evil")
+        self.assertTrue(user_writable(p))
+        self.assertEqual(user_from_path("C:\\Documents and Settings\\Mr. Evil\\NTUSER.DAT"), "mr. evil")
+        for p in ("C:\\Documents and Settings\\All Users\\x.exe", "C:\\Documents and Settings\\LocalService\\NTUSER.DAT"):
+            self.assertEqual(user_from_path(p), "", p)
+
+    def test_sam_last_logon(self):
+        from dfir_processor.core.mimir.extract import registry_events
+
+        class Fake:
+            def execute(self, sql, params=()):
+                rows = [(1, "User Accounts (SAM)", "C:\\WINDOWS\\system32\\config\\SAM", "SAM\\SAM\\Domains\\Account\\Users",
+                         "V", "Username: Mr. Evil Id: 1003 ValidUserId: True",
+                         "Created: 2004-08-19 23:03:54.66 Last login: 2004-08-27 15:08:23.4744736 Last password change: ",
+                         "", "2004-08-19 23:03:54"),
+                        (2, "User Accounts (SAM)", "C:\\WINDOWS\\system32\\config\\SAM", "SAM\\SAM\\Domains\\Account\\Users",
+                         "V", "Username: Guest Id: 501 ValidUserId: True", "Created: 2004-08-19 Last login:  Last password",
+                         "", "2004-08-19 23:03:54")]
+                return type("C", (), {"fetchall": lambda self: rows})()
+
+        cols = ["Description", "HivePath", "KeyPath", "ValueName", "ValueData", "ValueData2", "ValueData3",
+                "LastWriteTimestamp"]
+        out = list(registry_events(Fake(), {"columns": cols, "table_name": "t", "title": "Kroll"}))
+        self.assertEqual(len(out), 1)                                  # Guest never logged on
+        self.assertEqual((out[0].user, out[0].kb, out[0].ts), ("mr. evil", "registry.sam.lastlogon",
+                                                                parse_ts("2004-08-27 15:08:23.4744736")))
+
     def test_timestamps(self):
         self.assertAlmostEqual(parse_ts("2026-11-20 10:04:02.5000000") % 60, 2.5, places=3)
         self.assertIsNone(parse_ts("1601-01-01 00:00:00"))

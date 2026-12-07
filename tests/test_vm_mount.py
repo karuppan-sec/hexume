@@ -42,8 +42,13 @@ class VmHelpers(unittest.TestCase):
             self.assertEqual(s.cli, root / "cli" / "aim_cli.exe")
             self.assertEqual(s.ll, root / "cli" / "x64" / "aim_ll.exe")
             self.assertEqual(s.driver_dir, root / "driver")
-            self.assertFalse(s.ewf)                                   # libewf.dll must sit next to aim_cli
-            (root / "cli" / "libewf.dll").write_bytes(b"")
+            self.assertFalse(s.ewf)
+            native = root / "cli" / "runtimes" / "win-x64" / "native"     # AIM 3.13+: listed in aim_cli.deps.json
+            native.mkdir(parents=True)
+            (native / "libewf.dll").write_bytes(b"")
+            self.assertTrue(AimSetup.discover(root).ewf)
+            (native / "libewf.dll").unlink()
+            (root / "cli" / "libewf.dll").write_bytes(b"")                 # older AIM: next to aim_cli.exe
             self.assertTrue(AimSetup.discover(root).ewf)
 
     def test_launch_refuses_non_disk_evidence(self):
