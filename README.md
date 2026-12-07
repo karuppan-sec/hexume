@@ -8,7 +8,7 @@ Forensic evidence processing for Windows images and collections: a **guided inta
 **Mimir** per-user timelines and stories, YARA scanning, a one-click **read-only / no-execute mount**, and booting
 disk images as an **isolated Hyper-V VM** through Arsenal Image Mounter. Python 3.12 + PySide6.
 
-Version 0.4.2 (formerly *DFIR Processor*; its settings carry over on the first start). Releases (Windows x64,
+Version 0.4.3 (formerly *DFIR Processor*; its settings carry over on the first start). Releases (Windows x64,
 pre-release): [GitHub Releases](https://github.com/karuppan-sec/hexume/releases).
 
 Acquisition is a separate project: [Hexume Imager](https://github.com/karuppan-sec/hexume-imager). The files the
