@@ -5,7 +5,7 @@ Where the expected hashes come from
   E01 (EWF1)          the MD5 / SHA-1 the acquiring tool stored inside the image (hash, digest
                       and xhash sections), and the Hexume Imager's <name>.case.json
   raw (dd, .001 ...)  <name>.case.json, an acquisition log (<image>.txt, "MD5 checksum: ..."),
-                      or .md5 / .sha1 / .sha256 files next to the image
+                      or .md5 / .sha1 / .sha256 / .blake3 (.b3) files next to the image
   Imager collection   the container hashes in <name>.case.json, then every file in the .zip
                       against the per-file hashes in the manifest inside it
   folder              files against the collection manifest in it, if there is one. A folder inside an
@@ -13,10 +13,16 @@ Where the expected hashes come from
                       unzipped collection whose .zip is still next to it points to the .zip, which is the
                       better choice: only the .zip is covered by the hashes recorded at collection
   anything else       nothing to compare: the computed hashes become the baseline
-The investigator can also type a hash from the acquisition paperwork.
+The investigator can also type a hash from the acquisition paperwork. SHA-256 and BLAKE3 digests look the same
+(64 hex characters): a typed one is checked as both, unless it is labelled ("BLAKE3: ..."). Everywhere else the
+file or field that holds the hash names its algorithm.
 
 E01 chunks carry their own checksum (Adler-32): every chunk is checked while it is read, so
 damage is located even when the image has no stored hash.
+
+Quick check: once a full verification has saved a BLAKE3 hash in the case, the evidence can be checked again with
+BLAKE3 alone, which is several times faster than MD5 and SHA-1. It shows that nothing changed since that
+verification (status "unchanged"); it is not a new comparison with the acquisition hashes.
 
 Nothing here writes to the evidence. The result is kept in the case (table `verifications`),
 so every check, with what it was compared against, stays on record.
@@ -39,22 +45,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from blake3 import blake3
+
 from .. import APP_NAME, __version__
 
-ALGOS = ("md5", "sha1", "sha256")
+ALGOS = ("md5", "sha1", "sha256", "blake3")
 HEX_LEN = {32: "md5", 40: "sha1", 64: "sha256"}
-LABEL = {"md5": "MD5", "sha1": "SHA-1", "sha256": "SHA-256"}
+SAME_LEN = {"sha256": "blake3"}      # digests of the same length: the length alone does not say which it is
+DIGEST_LEN = {"md5": 32, "sha1": 40, "sha256": 64, "blake3": 64}
+LABEL = {"md5": "MD5", "sha1": "SHA-1", "sha256": "SHA-256", "blake3": "BLAKE3"}
+SIDECAR_EXT = {"md5": (".md5", ".md5sum"), "sha1": (".sha1", ".sha1sum", ".sha"), "sha256": (".sha256", ".sha256sum"),
+               "blake3": (".blake3", ".blake3sum", ".b3", ".b3sum")}
 MANIFEST = "Hexume-Collection-Manifest.csv"
 MANIFESTS = (MANIFEST, "DFIR-Collection-Manifest.csv")      # the second: collections made before the rename
 BLOCK = 8 * 1024 * 1024
 RAW_EXT = {".dd", ".raw", ".img", ".bin", ".001", ".000"}
 VM_EXT = {".vmdk", ".vhd", ".vhdx", ".vdi", ".qcow2"}
+# what zipfile raises for a damaged entry; an OSError (the disk cannot be read) is not one of them
+ZIP_DAMAGE = (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, UnicodeDecodeError)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS verifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started TEXT, finished TEXT, evidence TEXT, kind TEXT,
-    status TEXT,            -- verified / mismatch / read_errors / baseline / cancelled / failed
+    status TEXT,            -- verified / unchanged / mismatch / read_errors / baseline / cancelled / failed
     summary TEXT,           -- one line for lists
     result TEXT,            -- JSON: VerifyResult
     tool TEXT
@@ -69,6 +83,8 @@ class VerifyError(Exception):
 
 
 STORED = "Stored in the image"       # hashes the acquiring tool wrote into the image itself
+SAVED = "Last full verification"         # saved in the case: what a quick check compares with
+BASELINE = "First recorded in this case"      # no acquisition hash: what a later verification compares with
 OLD_SOURCES = {"Stored in the E01": STORED}      # names used by 0.3.0, in saved results
 
 
@@ -79,6 +95,7 @@ class Reference:
     source: str             # e.g. "Stored in the image", "Imager record (.case.json)"
     algo: str
     value: str
+    alt: str = ""          # the algorithm it may be instead (typed, 64 hex characters, not labelled)
 
 
 @dataclass
@@ -129,10 +146,14 @@ class VerifyResult:
     finished: str = ""
     bad_chunks: list = field(default_factory=list)        # [{"offset", "reason"}] (E01)
     files_checked: int = 0                                # collections
-    files_mismatched: list = field(default_factory=list)  # [{"path", "algo", "expected", "computed"}]
+    # [{"path", "algo", "expected", "computed"}]; damaged in the .zip: computed is "" and "reason" says why
+    files_mismatched: list = field(default_factory=list)
     files_missing: list = field(default_factory=list)
     files_unlisted: list = field(default_factory=list)
     record_intact: bool | None = None
+    quick: bool = False                                   # quick check: BLAKE3 only, against a saved verification
+    since: str = ""                                       # quick check: when that verification finished
+    basis: str = ""                                       # quick check: its status (verified / baseline)
     error: str = ""
     tool: str = f"{APP_NAME} {__version__}"
 
@@ -141,8 +162,11 @@ class VerifyResult:
         return [c for c in self.checks if c["expected"].lower() != c["computed"].lower()]
 
     def headline(self) -> str:
+        if self.status == "baseline" and self.checks:
+            return "Unchanged since the hashes were first recorded"
         return {
             "verified": "Evidence verified",
+            "unchanged": "Unchanged since the last full verification",
             "mismatch": "Hashes do not match",
             "read_errors": "Read errors in the evidence",
             "baseline": "Hashes recorded (nothing to compare against)",
@@ -157,6 +181,8 @@ class VerifyResult:
             if self.files_checked:
                 parts.append(f"{self.files_checked:,} files match the manifest")
             return "; ".join(parts)
+        if self.status == "unchanged":
+            return f"Quick check: {algos} matches"
         if self.status == "mismatch":
             parts = [f"{LABEL[c['algo']]} differs from {c['source']}" for c in self.mismatches]
             if self.files_mismatched:
@@ -182,9 +208,15 @@ def _hex(value: str) -> str:
 
 
 def typed_reference(text: str) -> Reference | None:
-    """A hash typed by the investigator; the algorithm follows from the length."""
-    v = _hex(text)
-    return Reference("Entered by the investigator", HEX_LEN[len(v)], v) if v else None
+    """A hash typed by the investigator. The algorithm follows from a label in front of it ("BLAKE3: ...") or from
+    the length; 64 characters without a label can be SHA-256 or BLAKE3 (Reference.alt)."""
+    m = re.match(r"\s*(md5|sha-?1|sha-?256|blake-?3)(?![0-9a-z])\s*[:=]?\s*(.*)", text or "", re.I | re.S)
+    named = m.group(1).lower().replace("-", "") if m else ""
+    v = _hex(m.group(2) if m else text)
+    if not v or (named and DIGEST_LEN[named] != len(v)):
+        return None
+    algo = named or HEX_LEN[len(v)]
+    return Reference("Entered by the investigator", algo, v, "" if named else SAME_LEN.get(algo, ""))
 
 
 def find_record(path: Path) -> Path | None:
@@ -213,17 +245,15 @@ def _record_refs(record: Path, container: bool) -> tuple[list[Reference], bool |
 
 
 def _sidecar_refs(image: Path) -> list[Reference]:
-    """<image>.md5 / .sha1 / .sha256 files and acquisition logs (<image>.txt: "MD5 checksum: ...")."""
+    """<image>.md5 / .sha1 / .sha256 / .blake3 files and acquisition logs (<image>.txt: "MD5 checksum: ...")."""
     refs: list[Reference] = []
     stems = {image.name, image.stem}
     for stem in stems:
         for algo in ALGOS:
-            for ext in (f".{algo}", f".{algo}sum", ".sha" if algo == "sha1" else None):
-                if not ext:
-                    continue
+            for ext in SIDECAR_EXT[algo]:
                 p = image.with_name(stem + ext)
                 if p.exists() and p.stat().st_size < 1_000_000:
-                    m = re.search(r"\b([0-9a-fA-F]{%d})\b" % {"md5": 32, "sha1": 40, "sha256": 64}[algo],
+                    m = re.search(r"\b([0-9a-fA-F]{%d})\b" % DIGEST_LEN[algo],
                                   p.read_text(encoding="utf-8", errors="replace"))
                     if m:
                         refs.append(Reference(f"{p.name}", algo, m.group(1).lower()))
@@ -232,7 +262,8 @@ def _sidecar_refs(image: Path) -> list[Reference]:
             text = log.read_text(encoding="utf-8", errors="replace")
             for algo, pat in (("md5", r"MD5 checksum:\s*([0-9a-fA-F]{32})"),
                               ("sha1", r"SHA1 checksum:\s*([0-9a-fA-F]{40})"),
-                              ("sha256", r"SHA256 checksum:\s*([0-9a-fA-F]{64})")):
+                              ("sha256", r"SHA256 checksum:\s*([0-9a-fA-F]{64})"),
+                              ("blake3", r"BLAKE3 checksum:\s*([0-9a-fA-F]{64})")):
                 m = re.search(pat, text)
                 if m:
                     refs.append(Reference(f"Acquisition log ({log.name})", algo, m.group(1).lower()))
@@ -391,11 +422,16 @@ def _ewf_chunks(ewf, n: int, cancel: threading.Event):
 
 
 # ============================================================================== hashing
+def new_hash(algo: str):
+    """A hash object for one of ALGOS (hashlib has no BLAKE3; its default 256-bit digest is what b3sum prints)."""
+    return blake3() if algo == "blake3" else hashlib.new(algo)
+
+
 class _Hasher:
-    """MD5, SHA-1 and SHA-256 in parallel threads (hashlib releases the GIL on large blocks)."""
+    """The chosen hashes in parallel threads (hashlib and blake3 release the GIL on large blocks)."""
 
     def __init__(self, algos):
-        self.h = {a: hashlib.new(a) for a in algos}
+        self.h = {a: new_hash(a) for a in algos}
         self.q = {a: queue.Queue(maxsize=6) for a in algos}
         self.t = [threading.Thread(target=self._run, args=(a,), daemon=True, name=f"hash-{a}") for a in algos]
         for t in self.t:
@@ -519,7 +555,7 @@ def inspect(path: Path) -> Inspection:
                     ins.manifest_entries = len(rows)
                     ins.content_size = sum(i.file_size for i in z.infolist())
                     ins.size += ins.content_size          # the .zip is read once, then every file in it
-        except zipfile.BadZipFile as e:
+        except ZIP_DAMAGE as e:
             ins.problems.append(f"The .zip cannot be read: {e}")
         ins.format = f"Collection · {ins.manifest_entries:,} files" if ins.manifest_entries else "ZIP archive"
     else:
@@ -610,23 +646,32 @@ def _manifest_rows(data: bytes) -> list[dict]:
 
 # ================================================================================ verify
 def verify(path: Path, algos=ALGOS, extra: list[Reference] | None = None, progress: Progress | None = None,
-           cancel: threading.Event | None = None, inspection: Inspection | None = None) -> VerifyResult:
-    """Read the whole evidence once, hash it and compare. Never raises for a bad image: the result says why."""
+           cancel: threading.Event | None = None, inspection: Inspection | None = None,
+           quick: VerifyResult | None = None) -> VerifyResult:
+    """Read the whole evidence once, hash it and compare. Never raises for a bad image: the result says why.
+    quick: an earlier full verification (quick_basis). Only BLAKE3 is computed and compared with the one saved there,
+    and with a BLAKE3 recorded at acquisition; the files in a collection .zip are covered by the .zip's own hash."""
     path = Path(path)
     cancel = cancel or threading.Event()
     ins = inspection or inspect(path)
     algos = tuple(a for a in ALGOS if a in algos) or ALGOS
     refs = list(ins.references) + [r for r in (extra or []) if r]
     # always compute what a reference needs, even if not asked for
-    algos = tuple(a for a in ALGOS if a in algos or any(r.algo == a for r in refs))
+    algos = tuple(a for a in ALGOS if a in algos or any(a in (r.algo, r.alt) for r in refs))
     res = VerifyResult(kind=ins.kind, evidence=str(path), started=_now(), record_intact=ins.record_intact)
+    if quick:
+        algos = ("blake3",)
+        refs = [Reference(SAVED, "blake3", quick.computed["blake3"])]
+        refs += [r for r in ins.references if r.algo == "blake3"]
+        res.quick, res.since, res.basis = True, quick.finished, quick.status
     t0 = time.time()
     try:
         if ins.kind == "ewf":
             _verify_ewf(ins, algos, res, progress, cancel)
         elif ins.kind == "zip":
-            _verify_stream([Path(ins.path)], algos, res, progress, cancel, ins.size, "Hashing the collection")
-            if not cancel.is_set() and ins.manifest_entries:
+            _verify_stream([Path(ins.path)], algos, res, progress, cancel, ins.size - ins.content_size * bool(quick),
+                           "Hashing the collection")
+            if not cancel.is_set() and ins.manifest_entries and not quick:
                 with zipfile.ZipFile(path) as z:
                     _verify_entries(_ZipSource(z), algos, res, progress, cancel, ins.size, res.bytes_read)
         elif ins.kind == "folder":
@@ -645,13 +690,21 @@ def verify(path: Path, algos=ALGOS, extra: list[Reference] | None = None, progre
     if res.status == "failed":
         return res
     for r in refs:
-        if r.algo in res.computed:
-            res.checks.append(asdict(Check(r.source, r.algo, r.value, res.computed[r.algo])))
+        algo, source = r.algo, r.source
+        if r.alt and r.value.lower() != res.computed.get(algo):
+            if r.value.lower() == res.computed.get(r.alt):
+                algo = r.alt
+            else:
+                source += f" (checked as {LABEL[algo]} and as {LABEL[r.alt]})"
+        if algo in res.computed:
+            res.checks.append(asdict(Check(source, algo, r.value, res.computed[algo])))
     if res.mismatches or res.files_mismatched or res.files_missing:
         res.status = "mismatch"
     elif res.bad_chunks:
         res.status = "read_errors"
-    elif res.checks or res.files_checked:
+    elif quick:
+        res.status = "unchanged"
+    elif res.files_checked or any(c["source"] != BASELINE for c in res.checks):
         res.status = "verified"
     else:
         res.status = "baseline"
@@ -755,16 +808,22 @@ def _verify_entries(src, algos, res: VerifyResult, progress, cancel, total: int,
         if name not in src.names:
             res.files_missing.append(name)
             continue
-        hs = {a: hashlib.new(a) for a in want}
-        with src.open(name) as f:
-            while True:
-                b = f.read(BLOCK)
-                if not b:
-                    break
-                for h in hs.values():
-                    h.update(b)
-                meter.add(len(b))
+        hs = {a: new_hash(a) for a in want}
         res.files_checked += 1
+        try:
+            with src.open(name) as f:
+                while True:
+                    b = f.read(BLOCK)
+                    if not b:
+                        break
+                    for h in hs.values():
+                        h.update(b)
+                    meter.add(len(b))
+        except ZIP_DAMAGE as e:                 # not as it was collected; the other files are still checked
+            a = next(a for a in reversed(ALGOS) if a in want)
+            res.files_mismatched.append({"path": name, "algo": a, "expected": want[a], "computed": "",
+                                         "reason": str(e) or type(e).__name__})
+            continue
         for a, v in want.items():
             got = hs[a].hexdigest()
             if got != v:
@@ -816,6 +875,29 @@ def latest(case) -> VerifyResult | None:
     return _load(row) if row else None
 
 
+def _same_evidence(case, res: VerifyResult) -> bool:
+    """The case's evidence may have moved to another folder or drive, but it keeps its name."""
+    return bool(res.evidence) and Path(res.evidence).name.lower() == Path(case.info.image_path).name.lower()
+
+
+def quick_basis(case) -> VerifyResult | None:
+    """The full verification a quick check can build on: the newest one, if it was good and saved a BLAKE3 hash.
+    None after a mismatch, read errors or a failure: those need a full verification."""
+    for res in history(case):
+        if res.status in ("cancelled", "unchanged"):
+            continue
+        good = res.status in ("verified", "baseline") and res.kind != "folder" and res.computed.get("blake3")
+        return res if good and _same_evidence(case, res) else None
+    return None
+
+
+def saved_baseline(case) -> list[Reference]:
+    """The hashes first recorded in this case when there was nothing to compare against. Without them, verifying
+    evidence that has no acquisition hash would accept any change as the new baseline."""
+    first = next((r for r in reversed(history(case)) if r.status == "baseline" and _same_evidence(case, r)), None)
+    return [Reference(BASELINE, a, v) for a, v in first.computed.items() if a in ALGOS] if first else []
+
+
 def report_text(case_info, res: VerifyResult) -> str:
     """Plain-text verification report, for the case file."""
     lines = ["Evidence verification report", "=" * 30, "",
@@ -823,6 +905,9 @@ def report_text(case_info, res: VerifyResult) -> str:
              f"Evidence:    {res.evidence}", f"Case:        {case_info.case_number}  Evidence: {case_info.evidence_number}",
              f"Examiner:    {case_info.investigator}", f"Started:     {res.started}", f"Finished:    {res.finished}",
              f"Bytes read:  {res.bytes_read:,} in {res.seconds} s", f"Tool:        {res.tool}", "", "Computed:"]
+    if res.quick:
+        lines[-2:-2] = [f"Type:        Quick check, BLAKE3 only, against the full verification of {res.since}"
+                        + (" (which had no acquisition hash to compare against)" if res.basis == "baseline" else "")]
     lines += [f"  {LABEL[a]:<8} {v}" for a, v in res.computed.items()]
     if res.checks:
         lines += ["", "Compared with:"]
@@ -834,7 +919,8 @@ def report_text(case_info, res: VerifyResult) -> str:
     if res.files_checked or res.files_missing or res.files_mismatched:
         lines += ["", f"Files checked against the manifest: {res.files_checked:,}",
                   f"Files that differ: {len(res.files_mismatched)}", f"Files missing: {len(res.files_missing)}"]
-        lines += [f"  differs: {m['path']} ({LABEL[m['algo']]})" for m in res.files_mismatched[:200]]
+        lines += [f"  damaged in the .zip: {m['path']} ({m['reason']})" if m.get("reason") else
+                  f"  differs: {m['path']} ({LABEL[m['algo']]})" for m in res.files_mismatched[:200]]
         lines += [f"  missing: {m}" for m in res.files_missing[:200]]
     if res.bad_chunks:
         lines += ["", f"Damaged chunks: {len(res.bad_chunks)}"]

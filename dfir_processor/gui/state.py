@@ -74,6 +74,15 @@ class AppState(QObject):
         self.settings.setValue("verify/sha256", bool(on))
 
     @property
+    def verify_blake3(self) -> bool:
+        """Compute BLAKE3 too (one recorded at acquisition always is). Saved in the case, it allows a quick check."""
+        return self.settings.value("verify/blake3", True) in (True, "true", "1", 1)
+
+    @verify_blake3.setter
+    def verify_blake3(self, on: bool) -> None:
+        self.settings.setValue("verify/blake3", bool(on))
+
+    @property
     def verify_required(self) -> bool:
         """The guided intake offers no "Skip for now" on the Verify step."""
         return self.settings.value("verify/required", False) in (True, "true", "1", 1)

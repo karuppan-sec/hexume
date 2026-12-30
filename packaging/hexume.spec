@@ -20,7 +20,7 @@ datas += [(os.path.join(ROOT, "dfir_processor", "core", "mimir", "knowledge.toml
            os.path.join("dfir_processor", "core", "mimir"))]
 # WinFsp installer: the Mount button installs it on first use (checked against a pinned SHA-256).
 datas += [(os.path.join(ROOT, "third_party", "winfsp", "winfsp-2.2.26323.msi"), "winfsp")]
-hidden += ["fuse"]
+hidden += ["fuse", "blake3", "blake3.blake3"]          # blake3.blake3: compiled extension (evidence verification)
 for pkg in ("dissect.target", "dissect.ntfs", "dissect.evidence", "yara-x", "PySide6-Essentials", "flow.record"):
     datas += copy_metadata(pkg)
 

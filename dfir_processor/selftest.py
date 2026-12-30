@@ -64,6 +64,18 @@ def run(report_path: str, evidence: str | None = None, ez_folder: str | None = N
             raise RuntimeError(f"unexpected result {hits}")
         return "compile + scan OK"
 
+    def hashing():
+        from .core import verify
+        want = {"md5": "900150983cd24fb0d6963f7d28e17f72", "sha1": "a9993e364706816aba3e25717850c26c9cd0d89d",
+                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "blake3": "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"}
+        for algo in verify.ALGOS:
+            h = verify.new_hash(algo)
+            h.update(b"abc")
+            if h.hexdigest() != want[algo]:
+                raise RuntimeError(f"{verify.LABEL[algo]} gives a wrong result: {h.hexdigest()}")
+        return ", ".join(verify.LABEL[a] for a in verify.ALGOS) + " OK"
+
     tmp = tempfile.TemporaryDirectory(prefix="dfir-selftest-")
     root = Path(tmp.name)
 
@@ -166,6 +178,7 @@ def run(report_path: str, evidence: str | None = None, ez_folder: str | None = N
     _step(report, "versions", versions)
     _step(report, "dissect plugins", dissect_plugins)
     _step(report, "yara-x", yara)
+    _step(report, "hashing", hashing)
     _step(report, "case + extraction + import", pipeline)
     _step(report, "time index + examiner file", foundation)
     _step(report, "EZ tools", eztools)

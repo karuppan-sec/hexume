@@ -239,6 +239,7 @@ class OverviewPage(QWidget):
 
     # -- integrity -------------------------------------------------------------------
     def _show_integrity(self):
+        from ..core import verify
         from .verify_ui import integrity, tone_color, tone_mark
         from .widgets import link
         case = self.state.case
@@ -252,6 +253,8 @@ class OverviewPage(QWidget):
                 f"{escape(text.split(' · ')[0])}</span>")
         sub = " · ".join(x for x in (escape(detail), escape(when)) if x)
         links = [link("Verify&nbsp;now" if tone == "none" else "Verify&nbsp;again", "verify")]
+        if tone in ("ok", "info") and verify.quick_basis(case):
+            links.insert(0, link("Quick&nbsp;check", "quick"))
         if tone != "none":
             links.append(link("History", "history"))
         self.integrity.setText(head + (f"<span style='color:{theme.SECONDARY}'>&nbsp;&nbsp;{sub}</span>" if sub else "")
@@ -263,13 +266,13 @@ class OverviewPage(QWidget):
         case = self.state.case
         if not case:
             return
-        if href == "verify":
+        if href in ("verify", "quick"):
             if self.state.busy:
                 return
             from pathlib import Path
             if not Path(case.info.image_path).exists():
                 return
-            VerifyDialog(self.state, self).exec()
+            VerifyDialog(self.state, self, quick=href == "quick").exec()
         elif href == "history":
             HistoryDialog(case, self).exec()
 
@@ -297,11 +300,15 @@ class OverviewPage(QWidget):
                 primary=("Retry", self.retryEvidence.emit))
             return
 
+        from ..core import verify
         from .verify_ui import integrity
         tone, _text, tip = integrity(case)
         if tone == "bad" and p is None:                  # the evidence does not match its acquisition hash
+            own = all(c["source"] in (verify.SAVED, verify.BASELINE) for c in verify.latest(case).mismatches)
+            files = verify.latest(case).files_mismatched or verify.latest(case).files_missing
             b.show_state(
-                "error", "The evidence does not match its acquisition hash",
+                "error", "The evidence has changed since it was last checked" if own and not files else
+                "The evidence does not match its acquisition hash",
                 escape(tip.splitlines()[0].split(" · ", 1)[-1]) + ". Do not rely on it until this is explained: "
                 "check the copy, verify the original, and record what you find. Processing is still possible.",
                 primary=("Verify again", lambda: self._integrity_link("verify")),
@@ -384,6 +391,8 @@ class OverviewPage(QWidget):
             ev.append(("Acquisition MD5", i.image_md5))
         if i.image_sha1:
             ev.append(("Acquisition SHA-1", i.image_sha1))
+        if i.image_blake3:
+            ev.append(("Acquisition BLAKE3", i.image_blake3))
         if src and src.info.warnings:
             ev.append(("Warnings", "\n".join(src.info.warnings[:5])))
         self.ev_grid.set_rows(ev)

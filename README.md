@@ -32,14 +32,17 @@ palette matches Hexume Imager's).
    `.case.json` or the E01's own notes; creates the case), **Verify** (below; or skip and verify later), **Process**
    (Quick triage, Full, Custom or Not now) and **Review** (progress, then where to go next).
 
-   **Verification** re-reads the evidence once and computes MD5, SHA-1 and SHA-256 in parallel (about 400 MiB/s: a
-   16 GB, five-segment E01 in 37 s). It compares them with the hashes stored inside the E01 (hash / digest / xhash
-   sections), the Imager's `.case.json`, an acquisition log or `.md5` / `.sha1` / `.sha256` files next to the image,
+   **Verification** re-reads the evidence once and computes MD5, SHA-1, SHA-256 and BLAKE3
+   in parallel (about 400 MiB/s: a 16 GB, five-segment E01 in 37 s). SHA-256 and BLAKE3 can be turned off in Settings;
+   one recorded at acquisition is always checked. It compares them with the hashes stored inside the E01 (hash / digest / xhash
+   sections), the Imager's `.case.json`, an acquisition log or `.md5` / `.sha1` / `.sha256` / `.blake3` files next to the image,
    or a hash pasted from the paperwork, and checks every E01 chunk's own Adler-32, so damage is located.
    Collections: the ZIP's hash, then every file against the manifest inside it. Each check is kept in `case.db` and
    the case log, with a report in `<case>/reports/`; the Overview's Evidence card has **Verify again** and
    **History**, the sidebar shows *Verified / Not verified / Hash mismatch*, and a mismatch turns the Overview
-   banner red.
+   banner red. Once a full verification has saved a BLAKE3 hash in the case, **Quick check** reads the evidence again
+   with BLAKE3 alone, several times faster on a fast drive, and shows whether anything changed since. It is not a new
+   comparison with the acquisition hashes, and an unzipped collection has none (it has no single hash).
 
    The evidence is opened through
    [dissect](https://github.com/fox-it/dissect) (AGPL-3.0): E01/raw/VMDK/VHDX images, a Hexume Imager collection

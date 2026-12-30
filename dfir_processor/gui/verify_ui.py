@@ -9,7 +9,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QUrl, Qt, Signal
+from PySide6.QtCore import QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
                                QPushButton, QSplitter, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
@@ -63,6 +63,10 @@ def integrity(case) -> tuple[str, str, str]:
     if not res:
         return "none", "Not verified", "The evidence has not been verified in this case yet."
     when = fmt_when(res.finished)
+    if res.status == "unchanged":            # a quick check confirms the full verification: that one is shown
+        full = verify.quick_basis(case)
+        if full:
+            res, when = full, f"{fmt_when(full.finished)} · quick check {when}: unchanged"
     tip = f"{res.headline()} · {res.summary()}\n{when}"
     if res.status == "verified":
         algos = ", ".join(LABEL[a] for a in verify.ALGOS if a in {c["algo"] for c in res.checks})
@@ -73,6 +77,8 @@ def integrity(case) -> tuple[str, str, str]:
         return "warn", "Read errors", tip
     if res.status == "baseline":
         return "info", "Hashes recorded", tip + "\nNo acquisition hash was found to compare against."
+    if res.status == "unchanged":
+        return "info", "Unchanged", tip
     return "warn", "Verification did not finish", tip
 
 
@@ -112,8 +118,8 @@ class ResultBanner(QFrame):
         lay.addWidget(self.body)
 
     def show_result(self, res: VerifyResult):
-        tone = {"verified": "verified", "mismatch": "error", "read_errors": "warn", "cancelled": "warn",
-                "failed": "error", "baseline": "info"}.get(res.status, "info")
+        tone = {"verified": "verified", "unchanged": "verified", "mismatch": "error", "read_errors": "warn",
+                "cancelled": "warn", "failed": "error", "baseline": "info"}.get(res.status, "info")
         self.setProperty("tone", tone)
         self.style().unpolish(self)
         self.style().polish(self)
@@ -133,6 +139,16 @@ class ResultBanner(QFrame):
             "cancelled": "Nothing was recorded as verified. You can verify later from the Overview.",
             "failed": escape(res.error or "The evidence could not be read to the end."),
         }.get(res.status, "")
+        if res.status == "unchanged":
+            body = (f"Every byte read back is the same as at the full verification of {escape(fmt_when(res.since))}."
+                    + (" That one had no acquisition hash to compare against." if res.basis == "baseline" else ""))
+        elif res.status == "baseline" and res.checks:
+            body = ("The evidence is the same as when its hashes were first recorded in this case. There is still no "
+                    "acquisition hash to compare against.")
+        elif res.status == "mismatch" and res.quick:
+            body = (f"The evidence has changed since the full verification of {escape(fmt_when(res.since))}. Do not "
+                    "rely on it until this is explained: run a full verification for the details, check the copy, "
+                    "and record what you find.")
         extra = []
         if res.bad_chunks:
             extra.append(f"{len(res.bad_chunks)} damaged chunk(s), first at byte {res.bad_chunks[0]['offset']:,}.")
@@ -176,7 +192,7 @@ class VerifyPanel(QWidget):
         self.no_ref = label("", "secondary", wrap=True)
         self.ref_card.add(self.no_ref)
         self.typed = QLineEdit()
-        self.typed.setPlaceholderText("Hash from the acquisition paperwork (MD5, SHA-1 or SHA-256), optional")
+        self.typed.setPlaceholderText("Hash from the acquisition paperwork (MD5, SHA-1, SHA-256 or BLAKE3), optional")
         self.typed_note = label("", "tertiary")
         self.typed_note.setVisible(False)
         self.ref_card.add(self.typed)
@@ -281,7 +297,11 @@ class VerifyPanel(QWidget):
         if not text.strip():
             return
         r = verify.typed_reference(text)
-        self.typed_note.setText(f"{LABEL[r.algo]} recognised" if r else "Not a valid MD5, SHA-1 or SHA-256")
+        if r and r.alt:
+            note = f"{LABEL[r.algo]} or {LABEL[r.alt]}: both are tried. Write \"BLAKE3:\" in front to check only that."
+        else:
+            note = f"{LABEL[r.algo]} recognised" if r else "Not a valid MD5, SHA-1, SHA-256 or BLAKE3"
+        self.typed_note.setText(note)
 
     def size_text(self) -> str:
         n = self.ins.size if self.ins else 0
@@ -289,19 +309,29 @@ class VerifyPanel(QWidget):
 
     # -- run ----------------------------------------------------------------------------
     def algos(self) -> tuple[str, ...]:
-        return ("md5", "sha1", "sha256") if self.state.verify_sha256 else ("md5", "sha1")
+        return ("md5", "sha1") + (("sha256",) if self.state.verify_sha256 else ()) \
+            + (("blake3",) if self.state.verify_blake3 else ())
 
-    def start(self):
-        if self.task or not self.evidence or not (self.case or self.state.case):
+    def quick_basis(self) -> VerifyResult | None:
+        """The saved verification a quick check compares with, if there is one."""
+        case = self.case or self.state.case
+        return verify.quick_basis(case) if case else None
+
+    def start(self, quick: bool = False):
+        case = self.case or self.state.case
+        if self.task or not self.evidence or not case:
+            return
+        saved = self.quick_basis() if quick else None
+        if quick and not saved:
             return
         self._cancel = threading.Event()
         typed = verify.typed_reference(self.typed.text())
+        extra = ([typed] if typed else []) + ([] if self.ins.verifiable else verify.saved_baseline(case))
         ev, ins, algos, cancel = self.evidence, self.ins, self.algos(), self._cancel
 
         def work(task: Task):
-            return verify.verify(ev, algos, [typed] if typed else [],
-                                 progress=lambda m, d, t: task.event.emit((m, d, t)),
-                                 cancel=cancel, inspection=ins)
+            return verify.verify(ev, algos, extra, progress=lambda m, d, t: task.event.emit((m, d, t)),
+                                 cancel=cancel, inspection=ins, quick=saved)
 
         self.task = Task(work, self)
         self.task.event.connect(self._progress)
@@ -309,7 +339,8 @@ class VerifyPanel(QWidget):
         self.task.failed.connect(lambda msg: self._done(VerifyResult(status="failed", error=msg,
                                                                      evidence=str(ev), kind=ins.kind)))
         self._t0 = time.time()
-        self.prog_title.setText("Verifying…")
+        self.ref_card.setVisible(saved is None)            # a quick check does not use these
+        self.prog_title.setText("Quick check…" if saved else "Verifying…")
         self.bar.setValue(0)
         self.prog_text.setText("Starting")
         self.stop_btn.setEnabled(True)
@@ -405,9 +436,9 @@ class VerifyPanel(QWidget):
 
 # ============================================================================= dialogs
 class VerifyDialog(QDialog):
-    """Verify again (Overview): the same panel, in a sheet."""
+    """Verify again (Overview): the same panel, in a sheet. quick: start the quick check at once."""
 
-    def __init__(self, state, parent=None):
+    def __init__(self, state, parent=None, quick: bool = False):
         super().__init__(parent)
         self.setWindowTitle("Verify evidence")
         self.setMinimumWidth(720)
@@ -420,19 +451,40 @@ class VerifyDialog(QDialog):
         lay.addWidget(self.sub)
         self.panel = VerifyPanel(state)
         lay.addWidget(self.panel)
+        self.quick_note = label("", "tertiary", wrap=True)
+        lay.addWidget(self.quick_note)
         lay.addStretch()
         self.close_btn = QPushButton("Close")
+        self.quick_btn = QPushButton("Quick check")
         self.go_btn = QPushButton("Verify now")
         self.go_btn.setObjectName("primary")
-        lay.addLayout(hbox(None, self.close_btn, self.go_btn))
+        lay.addLayout(hbox(None, self.close_btn, self.quick_btn, self.go_btn))
         self.close_btn.clicked.connect(self.reject)
-        self.go_btn.clicked.connect(self.panel.start)
-        self.panel.started.connect(lambda: self.go_btn.setEnabled(False))
-        self.panel.finished.connect(lambda _r: (self.go_btn.setEnabled(True), self.go_btn.setText("Verify again")))
+        self.quick_btn.clicked.connect(lambda: self.panel.start(quick=True))
+        self.go_btn.clicked.connect(lambda: self.panel.start())
+        self.panel.started.connect(self._update_buttons)
+        self.panel.finished.connect(lambda _r: (self.go_btn.setText("Verify again"), self._update_buttons()))
+        self.panel.typed.textChanged.connect(self._update_buttons)
         path = Path(state.case.info.image_path)
         self.panel.load(path)
         self.sub.setText(f"{path.name} · {self.panel.ins.format} · reads {self.panel.size_text()}. "
                          "Nothing is written to the evidence.")
+        self._update_buttons()
+        if quick:
+            QTimer.singleShot(0, lambda: self.panel.start(quick=True))
+
+    def _update_buttons(self, *_):
+        saved, running = self.panel.quick_basis(), self.panel.running
+        typed = bool(self.panel.typed.text().strip())            # a typed hash needs the full verification
+        self.go_btn.setEnabled(not running)
+        self.quick_btn.setVisible(saved is not None)
+        self.quick_btn.setEnabled(not running and not typed)
+        self.quick_note.setVisible(saved is not None and not running and self.panel.result is None)
+        if saved:
+            self.quick_note.setText(
+                f"Quick check computes only BLAKE3 and compares it with the one saved at the full verification of "
+                f"{fmt_when(saved.finished)}. It shows whether the evidence changed since then."
+                + (" To compare with the hash typed above, use the full verification." if typed else ""))
 
     def reject(self):
         if self.panel.running:
@@ -472,8 +524,8 @@ class HistoryDialog(QDialog):
         close.clicked.connect(self.accept)
         self.items = verify.history(case)
         for res in self.items:
-            color = {"verified": theme.SUCCESS_TEXT, "mismatch": theme.DANGER_TEXT, "read_errors": theme.WARNING_TEXT,
-                     "failed": theme.DANGER_TEXT}.get(res.status, theme.SECONDARY)
+            color = {"verified": theme.SUCCESS_TEXT, "unchanged": theme.SUCCESS_TEXT, "mismatch": theme.DANGER_TEXT,
+                     "read_errors": theme.WARNING_TEXT, "failed": theme.DANGER_TEXT}.get(res.status, theme.SECONDARY)
             it = QTreeWidgetItem([fmt_when(res.finished), res.headline(), res.summary(),
                                   f"{fmt_size(res.bytes_read)} · {fmt_duration(res.seconds)}" if res.bytes_read else ""])
             from PySide6.QtGui import QColor

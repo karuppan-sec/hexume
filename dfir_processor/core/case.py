@@ -92,6 +92,7 @@ class CaseInfo:
     image_path: str = ""
     image_md5: str = ""
     image_sha1: str = ""
+    image_blake3: str = ""
     imager_record: str = ""          # path of the Imager's .case.json, if found
     created: str = field(default_factory=utc_now)
     processor_version: str = __version__
@@ -114,6 +115,7 @@ class CaseInfo:
             image_path=str(image_path),
             image_md5=acq.get("md5", ""),
             image_sha1=acq.get("sha1", ""),
+            image_blake3=acq.get("blake3", ""),
             imager_record=str(record_path),
         )
 

@@ -12,6 +12,7 @@ dependencies = [
     "PySide6-Essentials>=6.6",   # QtCore/QtGui/QtWidgets only (smaller than full PySide6)
     "dissect>=3.14",     # image access (E01, NTFS, VSS, BitLocker ...) - AGPL-3.0
     "yara-x>=0.10",      # YARA scanning of user files
+    "blake3>=1.0",       # evidence verification (hashlib has no BLAKE3)
 ]
 
 [project.optional-dependencies]

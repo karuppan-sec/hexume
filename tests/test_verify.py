@@ -11,6 +11,9 @@ import unittest
 import zipfile
 import zlib
 from pathlib import Path
+from unittest import mock
+
+from blake3 import blake3
 
 from dfir_processor.core import verify
 from dfir_processor.core.case import Case, CaseInfo
@@ -62,6 +65,10 @@ def write_e01(path: Path, media: bytes, digest: tuple[str, str] | None = None, c
         section(b"digest", bytes.fromhex(digest[0]) + bytes.fromhex(digest[1]) + b"\0" * 44)
     section(b"done", b"", last=True)
     path.write_bytes(bytes(out))
+
+
+def digest(algo: str, data: bytes) -> str:
+    return blake3(data).hexdigest() if algo == "blake3" else hashlib.new(algo, data).hexdigest()
 
 
 def media(n_chunks=40) -> bytes:
@@ -168,16 +175,16 @@ class Raw(unittest.TestCase):
 
 
 class Collection(unittest.TestCase):
-    def _zip(self, d: Path, tamper=False, drop=False, manifest=verify.MANIFEST) -> Path:
+    def _zip(self, d: Path, tamper=False, drop=False, manifest=verify.MANIFEST,
+             algos=("md5", "sha1", "sha256")) -> Path:
         files = {"C/Windows/System32/config/SYSTEM": b"hive" * 1000, "C/Users/a/NTUSER.DAT": b"user" * 500}
         rows = []
         for name, data in files.items():
-            rows.append({"status": "ok", "archive_path": name, "size": len(data),
-                         "md5": hashlib.md5(data).hexdigest(), "sha1": hashlib.sha1(data).hexdigest(),
-                         "sha256": hashlib.sha256(data).hexdigest()})
+            rows.append({"status": "ok", "archive_path": name, "size": len(data)} | {a: digest(a, data) for a in algos})
         rows.append({"status": "failed", "archive_path": "C/$MFT"})          # not collected: no hashes
         buf = io.StringIO()
-        w = csv.DictWriter(buf, ["status", "method", "source_path", "archive_path", "size", "md5", "sha1", "sha256"])
+        w = csv.DictWriter(buf, ["status", "method", "source_path", "archive_path", "size", "md5", "sha1", "sha256"]
+                           + (["note", "blake3"] if "blake3" in algos else []))      # older manifests have no blake3
         w.writeheader()
         for r in rows:
             w.writerow(r)
@@ -189,7 +196,7 @@ class Collection(unittest.TestCase):
                 zf.writestr(name, data + (b"x" if tamper and "SYSTEM" in name else b""))
             zf.writestr(manifest, buf.getvalue())
         rec = d / "Triage.case.json"
-        h = {a: hashlib.new(a, z.read_bytes()).hexdigest() for a in verify.ALGOS}
+        h = {a: digest(a, z.read_bytes()) for a in algos}
         rec.write_text(json.dumps({"acquisition": {"containerHashes": h}}))
         (d / "Triage.case.json.sha256").write_text(hashlib.sha256(rec.read_bytes()).hexdigest())
         return z
@@ -259,6 +266,275 @@ class Collection(unittest.TestCase):
             ins = verify.inspect(z)
             self.assertEqual(ins.content_size, sum(i.file_size for i in zipfile.ZipFile(z).infolist()))
             self.assertEqual(ins.size, z.stat().st_size + ins.content_size)   # what verifying reads
+
+
+    def test_blake3_only_collection(self):
+        with tempfile.TemporaryDirectory() as d:
+            z = self._zip(Path(d), algos=("blake3",))
+            self.assertEqual(verify.inspect(z).manifest_entries, 2)
+            r = verify.verify(z, algos=("md5", "sha1"))              # BLAKE3 not asked for, but recorded: checked
+            self.assertEqual((r.status, r.files_checked), ("verified", 2), r.error)
+            self.assertEqual([c["algo"] for c in r.checks], ["blake3"])
+        with tempfile.TemporaryDirectory() as d:
+            r = verify.verify(self._zip(Path(d), tamper=True, algos=("blake3",)))
+            self.assertEqual(r.status, "mismatch")
+            self.assertEqual([(m["path"], m["algo"]) for m in r.files_mismatched],
+                             [("C/Windows/System32/config/SYSTEM", "blake3")])
+
+    def _damage(self, z: Path, name: str, offset: int = 0) -> None:
+        """Flip a bit in the stored data of one entry."""
+        with zipfile.ZipFile(z) as zf:
+            start = zf.getinfo(name).header_offset + 30 + len(name.encode()) + offset
+        data = bytearray(z.read_bytes())
+        data[start] ^= 0x04
+        z.write_bytes(bytes(data))
+
+    def test_damaged_zip_is_a_mismatch(self):
+        # a damaged entry fails in different ways (bad CRC-32, not decompressible) depending on where it is hit
+        name = "C/Windows/System32/config/SYSTEM"
+        for offset in (0, 3, 6):
+            for algos in (("md5", "sha1", "sha256"), ("blake3",)):
+                with self.subTest(offset=offset, algos=algos), tempfile.TemporaryDirectory() as d:
+                    z = self._zip(Path(d), algos=algos)
+                    self._damage(z, name, offset)
+                    r = verify.verify(z)
+                    self.assertEqual((r.status, r.error), ("mismatch", ""))
+                    self.assertEqual({c["algo"] for c in r.mismatches}, set(algos))      # the .zip as a whole
+                    self.assertEqual(r.files_checked, 2)                                 # the rest is still checked
+                    self.assertEqual([(m["path"], m["algo"], m["computed"]) for m in r.files_mismatched],
+                                     [(name, algos[-1], "")])
+                    self.assertIn(f"damaged in the .zip: {name} (", verify.report_text(CaseInfo(), r))
+
+    def test_damaged_manifest_still_compares_the_zip(self):
+        with tempfile.TemporaryDirectory() as d:
+            z = self._zip(Path(d))
+            self._damage(z, verify.MANIFEST)
+            ins = verify.inspect(z)
+            self.assertEqual((ins.kind, ins.manifest_entries, len(ins.problems)), ("zip", 0, 1))
+            self.assertEqual(verify.verify(z).status, "mismatch")
+
+    def test_unreadable_disk_is_not_a_mismatch(self):
+        with tempfile.TemporaryDirectory() as d:
+            z = self._zip(Path(d))
+            with mock.patch.object(verify._ZipSource, "open", side_effect=OSError("read error")):
+                r = verify.verify(z)
+            self.assertEqual((r.status, r.error, r.files_mismatched), ("failed", "read error", []))
+
+
+class Blake3(unittest.TestCase):
+    """BLAKE3 references: the Imager record, files next to the image, typed hashes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.data = media(6)
+        self.b3 = blake3(self.data).hexdigest()
+        self.sha256 = hashlib.sha256(self.data).hexdigest()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _raw(self, name="disk.dd") -> Path:
+        p = self.dir / name
+        p.write_bytes(self.data)
+        return p
+
+    def test_official_vectors(self):
+        # test_vectors.json of the BLAKE3 project: input bytes 0, 1, ... 250, 0, 1, ...
+        for n, want in ((0, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
+                        (1025, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"),
+                        (102400, "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085")):
+            data = bytes(i % 251 for i in range(n))
+            h = verify.new_hash("blake3")
+            for i in range(0, n, 1000):
+                h.update(data[i:i + 1000])
+            self.assertEqual(h.hexdigest(), want)
+
+    def test_e01_with_blake3_in_the_imager_record(self):
+        p = self.dir / "disk.E01"
+        write_e01(p, self.data)                                       # nothing stored in the image itself
+        rec = self.dir / "disk.case.json"
+        rec.write_text(json.dumps({"acquisition": {"hashes": {"blake3": self.b3}}}))
+        ins = verify.inspect(p)
+        self.assertEqual([(r.algo, r.value) for r in ins.references], [("blake3", self.b3)])
+        r = verify.verify(p, algos=("md5", "sha1"))
+        self.assertEqual((r.status, r.summary()), ("verified", "BLAKE3 match"), r.error)
+        self.assertEqual(set(r.computed), {"md5", "sha1", "blake3"})
+        self.assertEqual(CaseInfo.from_imager_record(rec, p).image_blake3, self.b3)
+        rec.write_text(json.dumps({"acquisition": {"hashes": {"blake3": self.sha256}}}))   # the SHA-256 as "blake3"
+        r = verify.verify(p)
+        self.assertEqual(r.status, "mismatch")
+        self.assertIn("BLAKE3 differs from Imager record", r.summary())
+
+    def test_files_next_to_the_image(self):
+        for ext in (".blake3", ".b3", ".b3sum"):
+            with self.subTest(ext=ext):
+                p = self._raw(f"img{ext[1:]}.dd")
+                side = p.with_name(p.name + ext)
+                side.write_text(f"{self.b3}  {p.name}\n")            # as b3sum writes it
+                r = verify.verify(p, algos=("md5",))
+                self.assertEqual(r.status, "verified", r.error)
+                self.assertEqual([(c["source"], c["algo"]) for c in r.checks], [(side.name, "blake3")])
+
+    def test_acquisition_log(self):
+        p = self._raw()
+        (self.dir / "disk.dd.txt").write_text(f" BLAKE3 checksum: {self.b3}\n")
+        self.assertEqual([c["algo"] for c in verify.verify(p).checks], ["blake3"])
+
+    def test_typed_64_characters_are_tried_as_both(self):
+        p = self._raw()
+        for value, algo in ((self.sha256, "sha256"), (self.b3, "blake3")):
+            t = verify.typed_reference(value.upper())
+            self.assertEqual((t.algo, t.alt), ("sha256", "blake3"))
+            r = verify.verify(p, algos=("md5",), extra=[t])
+            self.assertEqual(r.status, "verified")
+            self.assertEqual([(c["algo"], c["source"]) for c in r.checks], [(algo, "Entered by the investigator")])
+        r = verify.verify(p, extra=[verify.typed_reference("ab" * 32)])
+        self.assertEqual((r.status, len(r.checks)), ("mismatch", 1))
+        self.assertIn("checked as SHA-256 and as BLAKE3", r.summary())
+
+    def test_typed_with_a_label(self):
+        for text in (f"BLAKE3: {self.b3}", f"blake3 {self.b3}", f"Blake-3={self.b3}"):
+            t = verify.typed_reference(text)
+            self.assertEqual((t.algo, t.alt, t.value), ("blake3", "", self.b3), text)
+        self.assertEqual(verify.typed_reference(f"SHA-256: {self.sha256}").alt, "")
+        self.assertEqual(verify.typed_reference("MD5: " + "ab" * 16).algo, "md5")
+        self.assertIsNone(verify.typed_reference("BLAKE3: " + "ab" * 20))              # wrong length
+        r = verify.verify(self._raw(), extra=[verify.typed_reference(f"BLAKE3: {self.sha256}")])
+        self.assertEqual(r.status, "mismatch")                       # labelled: not tried as SHA-256
+
+
+class Defaults(unittest.TestCase):
+    def test_sha256_is_on_by_default(self):
+        from PySide6.QtCore import QSettings
+        from dfir_processor.gui.state import AppState
+        from dfir_processor.gui.verify_ui import VerifyPanel
+        with tempfile.TemporaryDirectory() as d:
+            state = AppState.__new__(AppState)                       # no tool discovery, not the user's settings
+            super(AppState, state).__init__()
+            state.settings = QSettings(str(Path(d) / "s.ini"), QSettings.IniFormat)
+            panel = mock.Mock(state=state)
+            self.assertEqual(VerifyPanel.algos(panel), verify.ALGOS)
+            state.verify_blake3 = False                              # BLAKE3 comes on top, it replaces nothing
+            self.assertEqual(VerifyPanel.algos(panel), ("md5", "sha1", "sha256"))
+            state.settings.sync()
+            del state.settings
+
+
+class QuickCheck(unittest.TestCase):
+    """BLAKE3 only, against the hash that the last full verification saved in the case."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.data = media(6)
+        self.cases = []
+
+    def tearDown(self):
+        for c in self.cases:
+            c.close()
+        self.tmp.cleanup()
+
+    def _case(self, image: Path) -> Case:
+        c = Case.create(self.dir / f"case{len(self.cases)}", CaseInfo(image_path=str(image), case_number="CASE-7"))
+        self.cases.append(c)
+        return c
+
+    def _e01(self, stored=True) -> Path:
+        p = self.dir / "disk.E01"
+        write_e01(p, self.data, (digest("md5", self.data), digest("sha1", self.data)) if stored else None)
+        return p
+
+    def _full(self, case, **kw):
+        r = verify.verify(Path(case.info.image_path), **kw)
+        verify.record(case, r)
+        return r
+
+    def _quick(self, case):
+        r = verify.verify(Path(case.info.image_path), quick=verify.quick_basis(case))
+        verify.record(case, r)
+        return r
+
+    def test_unchanged(self):
+        from dfir_processor.gui.verify_ui import integrity
+        case = self._case(self._e01())
+        self.assertIsNone(verify.quick_basis(case))                      # nothing verified yet
+        full = self._full(case)
+        before = integrity(case)
+        for _ in range(2):                                               # the second one builds on the full one too
+            r = self._quick(case)
+            self.assertEqual((r.status, r.quick, r.since, r.basis), ("unchanged", True, full.finished, "verified"))
+            self.assertEqual(r.computed, {"blake3": digest("blake3", self.data)})      # nothing else computed
+            self.assertEqual(r.bytes_read, len(self.data))
+            self.assertEqual([c["source"] for c in r.checks], [verify.SAVED])
+        self.assertIn("Quick check, BLAKE3 only", verify.report_text(case.info, verify.latest(case)))
+        after = integrity(case)                                          # the full verification stays the status
+        self.assertEqual(after[:2], before[:2])
+        self.assertRegex(after[2], "quick check .*: unchanged")
+
+    def test_changed(self):
+        image = self._e01()
+        case = self._case(image)
+        self._full(case)
+        write_e01(image, self.data[:-1] + b"!")
+        r = self._quick(case)
+        self.assertEqual((r.status, r.quick), ("mismatch", True))
+        self.assertIn("BLAKE3 differs from Last full verification", r.summary())
+        self.assertIsNone(verify.quick_basis(case))                      # now only a full verification will do
+
+    def test_needs_a_good_full_verification_with_blake3(self):
+        case = self._case(self._e01())
+        self._full(case, algos=("md5", "sha1", "sha256"))
+        self.assertIsNone(verify.quick_basis(case))                      # no BLAKE3 saved (older cases)
+        self._full(case)
+        self.assertIsNotNone(verify.quick_basis(case))
+        stop = threading.Event()
+        stop.set()
+        self._full(case, cancel=stop)
+        self.assertIsNotNone(verify.quick_basis(case))                   # a stopped run changes nothing
+        case.info.image_path = str(self.dir / "moved" / "DISK.e01")
+        self.assertIsNotNone(verify.quick_basis(case))                   # moved: same evidence
+        case.info.image_path = str(self.dir / "other.E01")
+        self.assertIsNone(verify.quick_basis(case))                      # other evidence
+        case.info.image_path = str(self.dir / "disk.E01")
+        self._full(case, extra=[verify.typed_reference("ab" * 16)])
+        self.assertIsNone(verify.quick_basis(case))                      # a mismatch since then
+
+    def test_collection_reads_only_the_zip(self):
+        z = Collection._zip(None, self.dir)
+        case = self._case(z)
+        self._full(case)
+        r = self._quick(case)
+        self.assertEqual((r.status, r.files_checked, r.bytes_read), ("unchanged", 0, z.stat().st_size), r.error)
+        data = bytearray(z.read_bytes())
+        data[40] ^= 1
+        z.write_bytes(bytes(data))
+        verify.record(case, verify.verify(z, quick=verify.quick_basis(case)))
+        self.assertEqual(verify.latest(case).status, "mismatch")
+
+    def test_unzipped_collection_has_no_quick_check(self):
+        z = Collection._zip(None, self.dir)
+        folder = self.dir / "Triage"
+        zipfile.ZipFile(z).extractall(folder)
+        case = self._case(folder)
+        self.assertEqual(self._full(case).status, "verified")
+        self.assertIsNone(verify.quick_basis(case))
+
+    def test_later_checks_do_not_replace_a_baseline(self):
+        from dfir_processor.gui.verify_ui import integrity
+        image = self._e01(stored=False)
+        case = self._case(image)
+        self.assertEqual(verify.saved_baseline(case), [])
+        self.assertEqual(self._full(case).status, "baseline")
+        r = self._quick(case)
+        self.assertEqual((r.status, r.basis), ("unchanged", "baseline"))
+        self.assertEqual(integrity(case)[1], "Hashes recorded")          # still never compared with an acquisition hash
+        r = self._full(case, extra=verify.saved_baseline(case))
+        self.assertEqual((r.status, len(r.checks)), ("baseline", 4))
+        self.assertIn("Unchanged", r.headline())
+        write_e01(image, self.data[:-1] + b"!")
+        for _ in range(2):                                               # asking again does not make it go away
+            self.assertEqual(self._full(case, extra=verify.saved_baseline(case)).status, "mismatch")
 
 
 class Records(unittest.TestCase):

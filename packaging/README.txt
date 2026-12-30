@@ -32,13 +32,17 @@ nothing from the evidence is executed.
 
 Verification
   Reads the whole evidence once and computes MD5, SHA-1 and (optional,
-  same pass) SHA-256. Compares them with the hashes stored inside an E01,
+  same pass) SHA-256 and BLAKE3. Compares them with the hashes stored inside an E01,
   the Hexume Imager's .case.json, an acquisition log next to the image
-  (<image>.txt, "MD5 checksum: ...") or .md5 / .sha1 / .sha256 files, and
+  (<image>.txt, "MD5 checksum: ...") or .md5 / .sha1 / .sha256 / .blake3
+  files, and
   a hash you paste from the paperwork. Each E01 chunk's own checksum is
   checked too, so damage is located. Collections: the .zip's hash, then
   every file against the manifest inside it. Every check is kept in the
   case (Overview > Evidence > History) and as a report in <case>\reports\.
+  Quick check (Overview > Evidence): once a full verification has saved a
+  BLAKE3 hash in the case, reads the evidence again with BLAKE3 alone. Much
+  faster on a fast drive; shows whether anything changed since then.
 
 Overview and Process
   The Evidence card shows whether the evidence is verified, with Verify

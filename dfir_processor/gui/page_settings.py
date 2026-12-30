@@ -68,12 +68,16 @@ class SettingsPage(QWidget):
                       wrap=True))
         self.sha256_toggle = Toggle(state.verify_sha256)
         ver.add(hbox(label("Also compute SHA-256"), None, self.sha256_toggle))
-        ver.add(label("MD5 and SHA-1 are always computed. SHA-256 is computed in the same pass, in parallel.",
-                      "tertiary", wrap=True))
+        self.blake3_toggle = Toggle(state.verify_blake3)
+        ver.add(hbox(label("Also compute BLAKE3"), None, self.blake3_toggle))
+        ver.add(label("MD5 and SHA-1 are always computed, and so is any hash recorded at acquisition. All are computed "
+                      "in the same pass, in parallel. With a BLAKE3 hash saved in the case, the evidence can be "
+                      "checked again later with the much faster quick check.", "tertiary", wrap=True))
         self.require_toggle = Toggle(state.verify_required)
         ver.add(hbox(label("Require verification in a new case"), None, self.require_toggle))
         ver.add(label("The guided intake then has no \"Skip for now\" on its Verify step.", "tertiary", wrap=True))
         self.sha256_toggle.toggled.connect(lambda on: setattr(self.state, "verify_sha256", on))
+        self.blake3_toggle.toggled.connect(lambda on: setattr(self.state, "verify_blake3", on))
         self.require_toggle.toggled.connect(lambda on: setattr(self.state, "verify_required", on))
         lay.addWidget(ver)
 
