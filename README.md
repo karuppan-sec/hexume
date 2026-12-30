@@ -41,7 +41,8 @@ palette matches Hexume Imager's).
    the case log, with a report in `<case>/reports/`; the Overview's Evidence card has **Verify again** and
    **History**, the sidebar shows *Verified / Not verified / Hash mismatch*, and a mismatch turns the Overview
    banner red. Once a full verification has saved a BLAKE3 hash in the case, **Quick check** reads the evidence again
-   with BLAKE3 alone, several times faster on a fast drive, and shows whether anything changed since. It is not a new
+   with BLAKE3 alone and shows whether anything changed since. On a fast drive that is about 4 times faster for a raw
+   image and more for a collection, but only about 1.2 times for an E01, where unpacking takes most of the time. It is not a new
    comparison with the acquisition hashes, and an unzipped collection has none (it has no single hash).
 
    The evidence is opened through

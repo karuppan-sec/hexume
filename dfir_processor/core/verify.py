@@ -21,8 +21,9 @@ E01 chunks carry their own checksum (Adler-32): every chunk is checked while it 
 damage is located even when the image has no stored hash.
 
 Quick check: once a full verification has saved a BLAKE3 hash in the case, the evidence can be checked again with
-BLAKE3 alone, which is several times faster than MD5 and SHA-1. It shows that nothing changed since that
-verification (status "unchanged"); it is not a new comparison with the acquisition hashes.
+BLAKE3 alone. It shows that nothing changed since that verification (status "unchanged"); it is not a new comparison
+with the acquisition hashes. In the file cache it is about 4 times faster for a raw image, but only about 1.2 times
+for an E01: there the time goes into reading and unpacking the chunks, in one thread.
 
 Nothing here writes to the evidence. The result is kept in the case (table `verifications`),
 so every check, with what it was compared against, stays on record.

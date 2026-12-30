@@ -72,7 +72,7 @@ class SettingsPage(QWidget):
         ver.add(hbox(label("Also compute BLAKE3"), None, self.blake3_toggle))
         ver.add(label("MD5 and SHA-1 are always computed, and so is any hash recorded at acquisition. All are computed "
                       "in the same pass, in parallel. With a BLAKE3 hash saved in the case, the evidence can be "
-                      "checked again later with the much faster quick check.", "tertiary", wrap=True))
+                      "checked again later with the quick check.", "tertiary", wrap=True))
         self.require_toggle = Toggle(state.verify_required)
         ver.add(hbox(label("Require verification in a new case"), None, self.require_toggle))
         ver.add(label("The guided intake then has no \"Skip for now\" on its Verify step.", "tertiary", wrap=True))

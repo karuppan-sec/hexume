@@ -41,8 +41,9 @@ Verification
   every file against the manifest inside it. Every check is kept in the
   case (Overview > Evidence > History) and as a report in <case>\reports\.
   Quick check (Overview > Evidence): once a full verification has saved a
-  BLAKE3 hash in the case, reads the evidence again with BLAKE3 alone. Much
-  faster on a fast drive; shows whether anything changed since then.
+  BLAKE3 hash in the case, reads the evidence again with BLAKE3 alone and
+  shows whether anything changed since then. Much faster for raw images and
+  collections on a fast drive; only a little faster for an E01.
 
 Overview and Process
   The Evidence card shows whether the evidence is verified, with Verify
