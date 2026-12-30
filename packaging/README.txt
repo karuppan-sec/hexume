@@ -42,8 +42,8 @@ Verification
   case (Overview > Evidence > History) and as a report in <case>\reports\.
   Quick check (Overview > Evidence): once a full verification has saved a
   BLAKE3 hash in the case, reads the evidence again with BLAKE3 alone and
-  shows whether anything changed since then. Much faster for raw images and
-  collections on a fast drive; only a little faster for an E01.
+  shows whether anything changed since then. On a fast drive this is about
+  4 times faster for raw images and 2 to 3 times for an E01.
 
 Overview and Process
   The Evidence card shows whether the evidence is verified, with Verify

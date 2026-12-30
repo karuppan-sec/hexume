@@ -7,6 +7,7 @@ import json
 import struct
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 import zlib
@@ -143,6 +144,74 @@ class E01(unittest.TestCase):
         stop = threading.Event()
         stop.set()
         self.assertEqual(verify.verify(p, cancel=stop).status, "cancelled")
+
+
+class E01Threads(unittest.TestCase):
+    """The chunks are unpacked in several threads, a few to a block: nothing may depend on which one is done first."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = Path(self.tmp.name) / "disk.E01"
+        self.data = media(200)
+        self.stored = (digest("md5", self.data), digest("sha1", self.data))
+        for name, value in (("BLOCK", 3 * CHUNK), ("UNPACKERS", 4)):         # many small blocks
+            m = mock.patch.object(verify, name, value)
+            m.start()
+            self.addCleanup(m.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_order_is_kept(self):
+        real, turn = verify._ewf_unpack, iter(range(10 ** 6))
+
+        def uneven(*a):                                  # every other block takes longer
+            time.sleep(0.004 * (next(turn) % 2))
+            return real(*a)
+
+        write_e01(self.p, self.data, self.stored)
+        with mock.patch.object(verify, "_ewf_unpack", uneven):
+            r = verify.verify(self.p)
+        self.assertEqual((r.status, r.bytes_read), ("verified", len(self.data)), r.error)
+        self.assertEqual(r.computed, {a: digest(a, self.data) for a in verify.ALGOS})
+
+    def test_damage_is_located_in_every_block(self):
+        for chunk in (0, 1, 2, 3, 100, 198, 199):
+            with self.subTest(chunk=chunk):
+                write_e01(self.p, self.data, corrupt_chunk=chunk)
+                r = verify.verify(self.p)
+                self.assertEqual((r.status, [b["offset"] for b in r.bad_chunks]), ("read_errors", [chunk * CHUNK]))
+                zeroed = self.data[:chunk * CHUNK] + bytes(CHUNK) + self.data[(chunk + 1) * CHUNK:]
+                self.assertEqual(r.computed["sha256"], digest("sha256", zeroed))   # what follows keeps its place
+
+    def test_stop_midway(self):
+        write_e01(self.p, self.data, self.stored)
+        stop, seen = threading.Event(), []
+
+        def progress(_msg, done, _total):
+            seen.append(done)
+            stop.set()
+
+        r = verify.verify(self.p, progress=progress, cancel=stop)
+        self.assertEqual((r.status, r.computed), ("cancelled", {}))
+        self.assertLess(r.bytes_read, len(self.data))
+        self.assertFalse([t for t in threading.enumerate() if t.name.startswith("ewf-unpack")])
+
+    def test_damaged_chunk_table(self):
+        write_e01(self.p, self.data, self.stored)
+        good = self.p.read_bytes()
+        entry = good.rfind(b"table\0") + 76 + 24 + 4 * 50
+        for value in (0, 0x7FFFFFFF, 0xFFFFFFFF):        # points backwards, and far past the end
+            with self.subTest(value=value):
+                self.p.write_bytes(good[:entry] + struct.pack("<I", value) + good[entry + 4:])
+                r = verify.verify(self.p)
+                self.assertEqual(r.status, "mismatch", r.error)
+                self.assertTrue(r.bad_chunks)
+                self.assertTrue({b["offset"] // CHUNK for b in r.bad_chunks} <= {49, 50})
+
+    def test_an_error_in_a_thread_is_reported(self):
+        write_e01(self.p, self.data, self.stored)
+        with mock.patch.object(verify, "_ewf_unpack", side_effect=MemoryError("out of memory")):
+            r = verify.verify(self.p)
+        self.assertEqual((r.status, r.error), ("failed", "out of memory"))
 
 
 class Raw(unittest.TestCase):

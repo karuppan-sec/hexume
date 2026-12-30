@@ -22,8 +22,8 @@ damage is located even when the image has no stored hash.
 
 Quick check: once a full verification has saved a BLAKE3 hash in the case, the evidence can be checked again with
 BLAKE3 alone. It shows that nothing changed since that verification (status "unchanged"); it is not a new comparison
-with the acquisition hashes. In the file cache it is about 4 times faster for a raw image, but only about 1.2 times
-for an E01: there the time goes into reading and unpacking the chunks, in one thread.
+with the acquisition hashes. In the file cache it is about 4 times faster for a raw image and 2 to 3 times for an E01,
+whose chunks have to be unpacked. The chunks are unpacked in several threads and hashed in order.
 
 Nothing here writes to the evidence. The result is kept in the case (table `verifications`),
 so every check, with what it was compared against, stays on record.
@@ -35,12 +35,15 @@ import csv
 import hashlib
 import io
 import json
+import os
 import queue
 import re
 import threading
 import time
 import zipfile
 import zlib
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,6 +63,7 @@ SIDECAR_EXT = {"md5": (".md5", ".md5sum"), "sha1": (".sha1", ".sha1sum", ".sha")
 MANIFEST = "Hexume-Collection-Manifest.csv"
 MANIFESTS = (MANIFEST, "DFIR-Collection-Manifest.csv")      # the second: collections made before the rename
 BLOCK = 8 * 1024 * 1024
+UNPACKERS = max(1, min(8, (os.cpu_count() or 2) // 2))      # threads that unpack E01 chunks; the rest hash and draw
 RAW_EXT = {".dd", ".raw", ".img", ".bin", ".001", ".000"}
 VM_EXT = {".vmdk", ".vhd", ".vhdx", ".vdi", ".qcow2"}
 # what zipfile raises for a damaged entry; an OSError (the disk cannot be read) is not one of them
@@ -366,10 +370,39 @@ def _ewf_media_size(ewf) -> int:
     return int(total) * ewf.volume.sector_size if total else int(ewf.size)
 
 
-def _ewf_chunks(ewf, n: int, cancel: threading.Event):
-    """Yield (data, bad_reason, media_offset) for every chunk, in order, checking each chunk's checksum."""
+def _ewf_unpack(buf: bytes, spans: list[tuple[int, int, bool]], chunk_size: int) -> tuple[bytes, list]:
+    """The media bytes of neighbouring chunks, each checked against its own checksum. spans: (offset in buf, stored
+    size, compressed). Returns the bytes and the damaged chunks, [(offset in the bytes, reason)]."""
+    view, out, bad, at = memoryview(buf), [], [], 0
+    for off, size, comp in spans:
+        raw = view[off:off + size]
+        reason = ""
+        if size <= 0:
+            reason = "the chunk table is damaged"
+        elif len(raw) < size:
+            reason = "the segment file ends early"
+        elif comp:
+            try:
+                data = zlib.decompress(raw, bufsize=chunk_size)      # zlib checks the chunk's Adler-32 itself
+            except zlib.error as e:
+                reason = f"cannot be decompressed ({e})"
+        else:
+            data = raw[:-4]
+            if zlib.adler32(data) != int.from_bytes(raw[-4:], "little"):
+                reason = "checksum does not match"
+        if reason:
+            data = b"\0" * chunk_size                 # keep the offsets of what follows right
+            bad.append((at, reason))
+        out.append(data)
+        at += len(data)
+    return b"".join(out), bad
+
+
+def _ewf_jobs(ewf, n: int):
+    """Read the segments in order: (stored bytes, spans) of about BLOCK bytes of media each, for _ewf_unpack."""
     chunk_size = ewf.volume.sector_count * ewf.volume.sector_size
-    media_off = 0
+    per_job = max(1, BLOCK // chunk_size)
+    most = 2 * chunk_size + 65536                    # no real chunk is larger; a damaged table can claim gigabytes
     for idx in range(n):
         seg = ewf.segment(idx)
         fh = seg.fh
@@ -389,37 +422,39 @@ def _ewf_chunks(ewf, n: int, cancel: threading.Event):
                         raise VerifyError(f"{Path(fh.name).name}: unknown size of the last chunk in a table")
                 else:
                     size = base + (entries[j + 1] & 0x7FFFFFFF) - off
-                spans.append((off, size, comp))
+                spans.append((off, min(size, most), comp))
             i = 0
-            while i < len(spans):                    # read neighbouring chunks in one go (~16 MiB)
-                if cancel.is_set():
-                    return
+            while i < len(spans):                    # neighbouring chunks are read in one go; one with a damaged
+                #                                      table entry on its own, so that it does not affect the others
                 start = spans[i][0]
                 k = i
-                while k + 1 < len(spans) and spans[k + 1][0] == spans[k][0] + spans[k][1] \
-                        and spans[k + 1][0] + spans[k + 1][1] - start <= 16 * 1024 * 1024:
+                while k + 1 < len(spans) and k + 1 - i < per_job and spans[k][1] > 0 and spans[k + 1][1] > 0 \
+                        and spans[k + 1][0] == spans[k][0] + spans[k][1] \
+                        and spans[k + 1][0] + spans[k + 1][1] - start <= 2 * BLOCK:
                     k += 1
                 fh.seek(start)
-                buf = fh.read(spans[k][0] + spans[k][1] - start)
-                for off, size, comp in spans[i:k + 1]:
-                    raw = buf[off - start: off - start + size]
-                    bad = ""
-                    if len(raw) < size:
-                        bad, data = "the segment file ends early", b""
-                    elif comp:
-                        try:
-                            data = zlib.decompress(raw)       # zlib checks the chunk's Adler-32 itself
-                        except zlib.error as e:
-                            bad, data = f"cannot be decompressed ({e})", b""
-                    else:
-                        data, stored = raw[:-4], int.from_bytes(raw[-4:], "little")
-                        if zlib.adler32(data) != stored:
-                            bad = "checksum does not match"
-                    if bad:
-                        data = b"\0" * chunk_size              # keep the offsets of what follows right
-                    yield data, bad, media_off
-                    media_off += len(data)
+                yield (fh.read(max(0, spans[k][0] + spans[k][1] - start)),
+                       [(off - start, size, comp) for off, size, comp in spans[i:k + 1]])
                 i = k + 1
+
+
+def _ewf_blocks(ewf, n: int, cancel: threading.Event):
+    """Yield (media bytes, [(offset in them, reason)]) for the whole image, in order. This thread reads the segments;
+    the chunks are unpacked and checked in UNPACKERS threads (zlib releases the GIL), a few blocks ahead."""
+    chunk_size = ewf.volume.sector_count * ewf.volume.sector_size
+    pool = ThreadPoolExecutor(UNPACKERS, thread_name_prefix="ewf-unpack")
+    waiting: deque = deque()
+    try:
+        for buf, spans in _ewf_jobs(ewf, n):
+            if cancel.is_set():
+                return
+            waiting.append(pool.submit(_ewf_unpack, buf, spans, chunk_size))
+            if len(waiting) > UNPACKERS + 1:         # bounds the memory: the hashing sets the pace
+                yield waiting.popleft().result()
+        while waiting and not cancel.is_set():
+            yield waiting.popleft().result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 # ============================================================================== hashing
@@ -719,26 +754,20 @@ def _verify_ewf(ins: Inspection, algos, res: VerifyResult, progress, cancel):
         total = _ewf_media_size(ewf)
         meter = _Meter(progress, total, "Reading the image")
         hasher = _Hasher(algos)
-        pending, size = [], 0
+        blocks = _ewf_blocks(ewf, len(paths), cancel)
         try:
-            for data, bad, off in _ewf_chunks(ewf, len(paths), cancel):
-                if bad:
-                    res.bad_chunks.append({"offset": off, "reason": bad})
-                left = total - meter.done - size
+            for data, bad in blocks:
+                res.bad_chunks += [{"offset": meter.done + at, "reason": reason} for at, reason in bad
+                                   if meter.done + at < total]
+                left = total - meter.done
                 if left <= 0:
                     break
-                if len(data) > left:
-                    data = data[:left]
-                pending.append(data)
-                size += len(data)
-                if size >= BLOCK:
-                    hasher.update(b"".join(pending))
-                    meter.add(size)
-                    pending, size = [], 0
-            if pending:
-                hasher.update(b"".join(pending))
-                meter.add(size, force=True)
+                data = data[:left]
+                hasher.update(data)
+                meter.add(len(data))
+            meter.add(0, force=True)
         finally:
+            blocks.close()
             computed = hasher.finish()
         res.bytes_read = meter.done
         if not cancel.is_set():

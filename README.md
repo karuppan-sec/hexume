@@ -42,7 +42,7 @@ palette matches Hexume Imager's).
    **History**, the sidebar shows *Verified / Not verified / Hash mismatch*, and a mismatch turns the Overview
    banner red. Once a full verification has saved a BLAKE3 hash in the case, **Quick check** reads the evidence again
    with BLAKE3 alone and shows whether anything changed since. On a fast drive that is about 4 times faster for a raw
-   image and more for a collection, but only about 1.2 times for an E01, where unpacking takes most of the time. It is not a new
+   image, more for a collection, and 2 to 3 times for an E01, whose chunks have to be unpacked (in several threads). It is not a new
    comparison with the acquisition hashes, and an unzipped collection has none (it has no single hash).
 
    The evidence is opened through
