@@ -211,6 +211,10 @@ removed and the image dismounted; evidence MD5 identical before and after every 
 **Not yet tested: a real Windows E01** (dissect volume/NTFS access, $MFT/$J extraction, the other EZ modules on
 genuine registry, Prefetch and event-log files).
 
+## Who made this
+
+Made by [karuppan-sec](https://github.com/karuppan-sec) together with [Claude](https://claude.com), Anthropic's AI.
+
 ## License and warranty
 
 Copyright (C) 2026 karuppan-sec. Hexume is free software under the GNU Affero General Public License, version 3
